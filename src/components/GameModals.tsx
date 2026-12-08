@@ -1,0 +1,699 @@
+import React, { useEffect, useState } from 'react';
+import {
+  CONTROL_ACTION_LIST,
+  formatControlCode,
+  mouseButtonToCode,
+} from '../game/controls';
+import {
+  ControlAction,
+  ControlBindings,
+  getSniperColorScheme,
+  HudSnapshot,
+  SniperColorId,
+  SoundSettings,
+} from '../game/types';
+
+type PauseTab = 'gameplay' | 'sound' | 'controls';
+
+interface PauseModalProps {
+  sensitivity: number;
+  onSensitivityChange: (value: number) => void;
+  sniperColorId: SniperColorId;
+  onCycleSniperColor: () => void;
+  toggleSniper: boolean;
+  onToggleSniperChange: (enabled: boolean) => void;
+  showHitboxes: boolean;
+  onShowHitboxesChange: (enabled: boolean) => void;
+  aimAssist: boolean;
+  onAimAssistChange: (enabled: boolean) => void;
+  soundSettings: SoundSettings;
+  muted: boolean;
+  onSoundSettingsChange: (partial: Partial<SoundSettings>) => void;
+  onToggleMute: () => void;
+  controls: ControlBindings;
+  onRebindControl: (action: ControlAction, code: string) => void;
+  onResetControls: () => void;
+  onResume: () => void;
+  onRestart: () => void;
+  onTitle: () => void;
+}
+
+export const PauseModal: React.FC<PauseModalProps> = ({
+  sensitivity,
+  onSensitivityChange,
+  sniperColorId,
+  onCycleSniperColor,
+  toggleSniper,
+  onToggleSniperChange,
+  showHitboxes,
+  onShowHitboxesChange,
+  aimAssist,
+  onAimAssistChange,
+  soundSettings,
+  muted,
+  onSoundSettingsChange,
+  onToggleMute,
+  controls,
+  onRebindControl,
+  onResetControls,
+  onResume,
+  onRestart,
+  onTitle,
+}) => {
+  const [activeTab, setActiveTab] = useState<PauseTab>('gameplay');
+  const [listeningAction, setListeningAction] = useState<ControlAction | null>(null);
+  const colorScheme = getSniperColorScheme(sniperColorId);
+
+  useEffect(() => {
+    if (!listeningAction) {
+      delete document.body.dataset.rebinding;
+      return undefined;
+    }
+
+    document.body.dataset.rebinding = 'true';
+
+    let armed = false;
+    const armTimer = window.setTimeout(() => {
+      armed = true;
+    }, 0);
+
+    const handleKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === 'Escape') {
+        setListeningAction(null);
+        return;
+      }
+      if (e.code) {
+        onRebindControl(listeningAction, e.code);
+        setListeningAction(null);
+      }
+    };
+
+    const handleMouse = (e: MouseEvent) => {
+      if (!armed) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        e.button === 0 &&
+        target?.closest('[role="tab"], [data-testid="reset-controls-button"]')
+      ) {
+        setListeningAction(null);
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      onRebindControl(listeningAction, mouseButtonToCode(e.button));
+      setListeningAction(null);
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    window.addEventListener('keydown', handleKey, true);
+    window.addEventListener('mousedown', handleMouse, true);
+    window.addEventListener('contextmenu', handleContextMenu, true);
+
+    return () => {
+      window.clearTimeout(armTimer);
+      delete document.body.dataset.rebinding;
+      window.removeEventListener('keydown', handleKey, true);
+      window.removeEventListener('mousedown', handleMouse, true);
+      window.removeEventListener('contextmenu', handleContextMenu, true);
+    };
+  }, [listeningAction, onRebindControl]);
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 md:p-6">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pause-title"
+        className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-lg p-6 md:p-7 shadow-2xl animate-hud-pop"
+      >
+        <div className="flex items-baseline justify-between gap-4 mb-4">
+          <h2
+            id="pause-title"
+            className="font-display text-4xl font-extrabold tracking-wide text-white uppercase"
+          >
+            Match Paused
+          </h2>
+          <span className="text-xs font-mono-hud text-slate-400 whitespace-nowrap shrink-0">
+            Esc / {formatControlCode(controls.pause)} to resume
+          </span>
+        </div>
+
+        {/* Navigation Buttons: Gameplay · Sound · Controls */}
+        <div
+          role="tablist"
+          aria-label="Pause settings sections"
+          className="grid grid-cols-3 gap-1.5 p-1 bg-slate-950/90 border border-slate-800 rounded-md mb-5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'gameplay'}
+            data-testid="pause-tab-gameplay"
+            onClick={() => {
+              setListeningAction(null);
+              setActiveTab('gameplay');
+            }}
+            className={`py-2 px-3 font-display text-base font-bold tracking-wider uppercase rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'gameplay'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+            }`}
+          >
+            Gameplay
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'sound'}
+            data-testid="pause-tab-sound"
+            onClick={() => {
+              setListeningAction(null);
+              setActiveTab('sound');
+            }}
+            className={`py-2 px-3 font-display text-base font-bold tracking-wider uppercase rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'sound'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+            }`}
+          >
+            Sound
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'controls'}
+            data-testid="pause-tab-controls"
+            onClick={() => setActiveTab('controls')}
+            className={`py-2 px-3 font-display text-base font-bold tracking-wider uppercase rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'controls'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+            }`}
+          >
+            Controls
+          </button>
+        </div>
+
+        {/* === GAMEPLAY TAB === */}
+        {activeTab === 'gameplay' && (
+          <div className="space-y-2.5 mb-4" data-testid="pause-panel-gameplay">
+            {/* Mouse Sensitivity */}
+            <div className="bg-slate-950/80 border border-slate-800 rounded-md px-3.5 py-3">
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  htmlFor="sensitivity-slider"
+                  className="text-xs font-bold tracking-widest uppercase text-sky-300"
+                >
+                  Mouse Sensitivity
+                </label>
+                <span
+                  className="font-mono-hud text-sm font-bold text-white tabular-nums"
+                  data-testid="sensitivity-value"
+                >
+                  {sensitivity.toFixed(2)}x
+                </span>
+              </div>
+              <input
+                id="sensitivity-slider"
+                type="range"
+                min={0.2}
+                max={2.5}
+                step={0.05}
+                value={sensitivity}
+                onChange={(e) => onSensitivityChange(parseFloat(e.target.value))}
+                className="w-full accent-amber-400 cursor-pointer"
+              />
+              <div className="flex justify-between text-[11px] font-mono-hud text-slate-400 mt-0.5 tabular-nums">
+                <span>0.20x</span>
+                <span>1.00x</span>
+                <span>2.50x</span>
+              </div>
+            </div>
+
+            {/* Toggle Sniper Option */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={toggleSniper}
+              data-testid="toggle-sniper-button"
+              onClick={() => onToggleSniperChange(!toggleSniper)}
+              className="w-full flex items-center justify-between bg-slate-950/80 hover:bg-slate-800/90 border border-slate-700 rounded-md px-3.5 py-2 transition-colors cursor-pointer"
+            >
+              <div className="text-left">
+                <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
+                  Toggle Sniper
+                </div>
+                <div className="text-xs font-semibold text-white">
+                  {toggleSniper
+                    ? 'Toggle Mode · Press once to stay scoped'
+                    : 'Hold Mode · Hold input to stay scoped'}
+                </div>
+              </div>
+              <span
+                className={`px-2.5 py-0.5 rounded text-xs font-mono-hud font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
+                  toggleSniper
+                    ? 'bg-sky-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-300 border border-slate-600'
+                }`}
+              >
+                {toggleSniper ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            {/* Toggle Hitbox Option */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showHitboxes}
+              data-testid="toggle-hitbox-button"
+              onClick={() => onShowHitboxesChange(!showHitboxes)}
+              className="w-full flex items-center justify-between bg-slate-950/80 hover:bg-slate-800/90 border border-slate-700 rounded-md px-3.5 py-2 transition-colors cursor-pointer"
+            >
+              <div className="text-left">
+                <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
+                  Toggle Hitbox
+                </div>
+                <div className="text-xs font-semibold text-white">
+                  {showHitboxes
+                    ? 'Visible · Head & body wireframes shown'
+                    : 'Hidden · Show 3D bot hitboxes'}
+                </div>
+              </div>
+              <span
+                className={`px-2.5 py-0.5 rounded text-xs font-mono-hud font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
+                  showHitboxes
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'bg-slate-800 text-slate-300 border border-slate-600'
+                }`}
+              >
+                {showHitboxes ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            {/* Toggle Aim Assist Option */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={aimAssist}
+              data-testid="toggle-aim-assist-button"
+              onClick={() => onAimAssistChange(!aimAssist)}
+              className="w-full flex items-center justify-between bg-slate-950/80 hover:bg-slate-800/90 border border-slate-700 rounded-md px-3.5 py-2 transition-colors cursor-pointer"
+            >
+              <div className="text-left">
+                <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
+                  Toggle Aim Assist
+                </div>
+                <div className="text-xs font-semibold text-white">
+                  {aimAssist
+                    ? 'Active · Target slowdown & subtle tracking'
+                    : 'Off · Raw unassisted mouse aim'}
+                </div>
+              </div>
+              <span
+                className={`px-2.5 py-0.5 rounded text-xs font-mono-hud font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
+                  aimAssist
+                    ? 'bg-emerald-400 text-slate-950'
+                    : 'bg-slate-800 text-slate-300 border border-slate-600'
+                }`}
+              >
+                {aimAssist ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            {/* Sniper Color Option */}
+            <button
+              type="button"
+              data-testid="sniper-color-button"
+              onClick={onCycleSniperColor}
+              className="w-full flex items-center justify-between bg-slate-950/80 hover:bg-slate-800/90 border border-slate-700 rounded-md px-3.5 py-2 transition-colors cursor-pointer"
+            >
+              <div className="text-left">
+                <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
+                  Sniper Color
+                </div>
+                <div
+                  className="font-display text-lg font-bold tracking-wide text-white uppercase"
+                  data-testid="sniper-color-name"
+                >
+                  {colorScheme.name}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5" aria-hidden="true">
+                {colorScheme.swatches.map((hex, idx) => (
+                  <span
+                    key={idx}
+                    className="w-5 h-5 rounded-sm border border-slate-500/70"
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </div>
+            </button>
+          </div>
+        )}
+
+        {/* === SOUND TAB === */}
+        {activeTab === 'sound' && (
+          <div className="space-y-3.5 mb-6" data-testid="pause-panel-sound">
+            {/* Master Sound */}
+            <div className="bg-slate-950/80 border border-slate-800 rounded-md p-4 space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label
+                    htmlFor="sound-master-slider"
+                    className="text-xs font-bold tracking-widest uppercase text-sky-300"
+                  >
+                    Master Sound
+                  </label>
+                  <span
+                    className="font-mono-hud text-sm font-bold text-white tabular-nums"
+                    data-testid="sound-master-value"
+                  >
+                    {Math.round(soundSettings.master * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="sound-master-slider"
+                  data-testid="sound-master-slider"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={soundSettings.master}
+                  onChange={(e) =>
+                    onSoundSettingsChange({ master: parseFloat(e.target.value) })
+                  }
+                  className="w-full accent-amber-400 cursor-pointer"
+                />
+              </div>
+
+              <div className="border-t border-slate-800 pt-3">
+                <div className="flex items-center justify-between mb-1.5">
+                  <label
+                    htmlFor="sound-sniper-slider"
+                    className="text-xs font-bold tracking-widest uppercase text-sky-300"
+                  >
+                    Sniper Sound
+                  </label>
+                  <span
+                    className="font-mono-hud text-sm font-bold text-white tabular-nums"
+                    data-testid="sound-sniper-value"
+                  >
+                    {Math.round(soundSettings.sniper * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="sound-sniper-slider"
+                  data-testid="sound-sniper-slider"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={soundSettings.sniper}
+                  onChange={(e) =>
+                    onSoundSettingsChange({ sniper: parseFloat(e.target.value) })
+                  }
+                  className="w-full accent-amber-400 cursor-pointer"
+                />
+              </div>
+
+              <div className="border-t border-slate-800 pt-3">
+                <div className="flex items-center justify-between mb-1.5">
+                  <label
+                    htmlFor="sound-game-slider"
+                    className="text-xs font-bold tracking-widest uppercase text-sky-300"
+                  >
+                    In-Game Sound
+                  </label>
+                  <span
+                    className="font-mono-hud text-sm font-bold text-white tabular-nums"
+                    data-testid="sound-game-value"
+                  >
+                    {Math.round(soundSettings.game * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="sound-game-slider"
+                  data-testid="sound-game-slider"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={soundSettings.game}
+                  onChange={(e) =>
+                    onSoundSettingsChange({ game: parseFloat(e.target.value) })
+                  }
+                  className="w-full accent-amber-400 cursor-pointer"
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="sound-mute-button"
+              onClick={onToggleMute}
+              className="w-full flex items-center justify-between bg-slate-950/80 hover:bg-slate-800/90 border border-slate-700 rounded-md px-4 py-2.5 transition-colors cursor-pointer"
+            >
+              <span className="text-xs font-bold tracking-widest uppercase text-slate-300">
+                Quick Mute (M)
+              </span>
+              <span
+                className={`px-3 py-1 rounded text-xs font-mono-hud font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
+                  muted
+                    ? 'bg-red-500/90 text-white'
+                    : 'bg-slate-800 text-sky-300 border border-slate-600'
+                }`}
+              >
+                {muted ? 'Muted' : 'Active'}
+              </span>
+            </button>
+          </div>
+        )}
+
+        {/* === CONTROLS TAB === */}
+        {activeTab === 'controls' && (
+          <div className="mb-6" data-testid="pause-panel-controls">
+            <div className="max-h-60 overflow-y-auto border border-slate-800 rounded-md bg-slate-950/85">
+              <table className="w-full text-left border-collapse" data-testid="controls-table">
+                <thead className="sticky top-0 bg-slate-900 border-b border-slate-800">
+                  <tr>
+                    <th className="py-2 px-3 text-[11px] font-bold tracking-widest uppercase text-sky-300">
+                      Action
+                    </th>
+                    <th className="py-2 px-3 text-[11px] font-bold tracking-widest uppercase text-slate-400">
+                      Category
+                    </th>
+                    <th className="py-2 px-3 text-right text-[11px] font-bold tracking-widest uppercase text-sky-300">
+                      Key / Button
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/80">
+                  {CONTROL_ACTION_LIST.map((item) => {
+                    const isListening = listeningAction === item.action;
+                    return (
+                      <tr key={item.action} className="hover:bg-slate-900/60">
+                        <td className="py-2 px-3 text-sm font-medium text-slate-100">
+                          {item.label}
+                        </td>
+                        <td className="py-2 px-3 text-xs text-slate-400">
+                          {item.group}
+                        </td>
+                        <td className="py-1.5 px-3 text-right">
+                          <button
+                            type="button"
+                            data-testid={`bind-${item.action}`}
+                            onClick={() =>
+                              setListeningAction(isListening ? null : item.action)
+                            }
+                            className={`min-w-[92px] py-1 px-2.5 rounded text-xs font-mono-hud font-bold uppercase tracking-wide transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              isListening
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600'
+                            }`}
+                          >
+                            {isListening
+                              ? 'Press Key...'
+                              : formatControlCode(controls[item.action])}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex items-center justify-between mt-2.5 gap-3">
+              <span className="text-xs text-slate-400">
+                {listeningAction
+                  ? 'Press any key or mouse button (Esc cancels)'
+                  : 'Click a key button to change controls mid-game'}
+              </span>
+              <button
+                type="button"
+                data-testid="reset-controls-button"
+                onClick={() => {
+                  setListeningAction(null);
+                  onResetControls();
+                }}
+                className="py-1.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded border border-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Reset Defaults
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-col gap-2.5">
+          <button
+            type="button"
+            onClick={onResume}
+            className="w-full py-3 px-4 bg-amber-500 hover:bg-amber-400 text-slate-950 font-display text-xl font-bold tracking-wider uppercase rounded-md transition-colors cursor-pointer"
+          >
+            Resume
+          </button>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={onRestart}
+              className="py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-100 font-display text-lg font-bold tracking-wider uppercase rounded-md border border-slate-600 transition-colors cursor-pointer"
+            >
+              Restart Match
+            </button>
+            <button
+              type="button"
+              onClick={onTitle}
+              className="py-2.5 px-4 bg-slate-800/60 hover:bg-slate-800 text-slate-300 font-display text-lg font-bold tracking-wider uppercase rounded-md border border-slate-700 transition-colors cursor-pointer"
+            >
+              Return to Title
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface RespawnModalProps {
+  hud: HudSnapshot;
+  onRespawn: () => void;
+  onTitle: () => void;
+}
+
+export const RespawnModal: React.FC<RespawnModalProps> = ({
+  hud,
+  onRespawn,
+  onTitle,
+}) => {
+  const accuracy =
+    hud.shotsFired > 0 ? Math.round((hud.shotsHit / hud.shotsFired) * 100) : 0;
+  const respawnReady = hud.respawnCooldown <= 0;
+  const progressPct = Math.max(
+    0,
+    Math.min(100, ((2.0 - hud.respawnCooldown) / 2.0) * 100)
+  );
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-6">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="respawn-title"
+        className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-lg p-8 shadow-2xl animate-hud-pop"
+      >
+        <div className="text-xs font-bold tracking-widest uppercase mb-1 text-red-400">
+          Eliminated
+        </div>
+        <h2
+          id="respawn-title"
+          className="font-display text-5xl font-extrabold tracking-wide text-white uppercase mb-5"
+        >
+          {respawnReady ? 'Ready to Redeploy' : 'Recharging Drop Pod'}
+        </h2>
+
+        {/* Respawn Time Bar */}
+        <div className="mb-6">
+          <div className="flex items-center justify-between text-xs font-mono-hud mb-1.5">
+            <span className="uppercase tracking-wider text-slate-400">
+              Respawn Timer
+            </span>
+            <span
+              className={respawnReady ? 'text-sky-300 font-bold' : 'text-amber-300 font-bold'}
+              data-testid="respawn-timer"
+            >
+              {respawnReady ? 'READY' : `${hud.respawnCooldown.toFixed(1)}s`}
+            </span>
+          </div>
+          <div className="h-2 w-full bg-slate-950 border border-slate-800 rounded-sm overflow-hidden">
+            <div
+              className="h-full transition-all duration-100"
+              style={{
+                width: `${progressPct}%`,
+                backgroundColor: respawnReady ? '#38bdf8' : '#f59e0b',
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-4 mb-7">
+          <div className="bg-slate-950/80 border border-slate-800 rounded-md p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Kills
+            </div>
+            <div className="font-mono-hud text-2xl font-bold text-white mt-1">
+              {hud.eliminations}
+            </div>
+          </div>
+          <div className="bg-slate-950/80 border border-slate-800 rounded-md p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Headshots
+            </div>
+            <div className="font-mono-hud text-2xl font-bold text-amber-400 mt-1">
+              {hud.headshots}
+            </div>
+          </div>
+          <div className="bg-slate-950/80 border border-slate-800 rounded-md p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Accuracy
+            </div>
+            <div className="font-mono-hud text-2xl font-bold text-sky-300 mt-1">
+              {accuracy}%
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            data-start="true"
+            data-respawn="true"
+            disabled={!respawnReady}
+            onClick={onRespawn}
+            className={`flex-1 py-3.5 px-5 font-display text-xl font-bold tracking-wider uppercase rounded-md transition-all ${
+              respawnReady
+                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                : 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed'
+            }`}
+          >
+            {respawnReady ? 'Respawn' : `Respawn (${hud.respawnCooldown.toFixed(1)}s)`}
+          </button>
+          <button
+            type="button"
+            onClick={onTitle}
+            className="py-3.5 px-5 bg-slate-800 hover:bg-slate-700 text-slate-100 font-display text-xl font-bold tracking-wider uppercase rounded-md border border-slate-600 transition-colors cursor-pointer"
+          >
+            Title
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
