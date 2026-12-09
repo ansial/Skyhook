@@ -11,8 +11,9 @@ interface GameHudProps {
 }
 
 function formatTime(totalSeconds: number): string {
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
@@ -42,11 +43,16 @@ export const GameHud: React.FC<GameHudProps> = ({
   const hpPct = Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100));
   const ghostPct = Math.max(0, Math.min(100, (ghostHp / hud.maxHp) * 100));
   const crosshairGap = Math.min(22, 6 + hud.speed * 0.45);
+  const isMultiplayer = hud.matchMode === 'multiplayer';
+  const isSpectator = isMultiplayer && hud.multiplayerRole === 'spectator';
 
   return (
     <div
       className="fixed inset-0 z-10 pointer-events-none select-none"
       data-testid="game-hud"
+      data-mode={hud.matchMode}
+      data-mp-mode={hud.multiplayerMode}
+      data-role={hud.multiplayerRole ?? 'solo'}
       data-scoped={hud.scoped ? 'true' : 'false'}
       data-grapple={hud.grappleActive ? 'true' : 'false'}
       data-inspecting={hud.inspecting ? 'true' : 'false'}
@@ -141,7 +147,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
 
       {/* === HIPFIRE CROSSHAIR & GRAPPLE INDICATOR AT EXACT (0, 0) === */}
-      {!hud.scoped && (
+      {!hud.scoped && !isSpectator && (
         <div
           className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
           aria-hidden="true"
@@ -213,23 +219,162 @@ export const GameHud: React.FC<GameHudProps> = ({
         </svg>
       )}
 
-      {/* === TOP-LEFT CLUSTER: SCORE & TIMER === */}
-      <div className="fixed top-5 left-6 flex items-baseline gap-5 bg-slate-950/80 border border-slate-700/75 rounded-md px-4 py-2.5 shadow-md">
-        <div>
-          <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
-            Kills
-          </div>
-          <div className="font-display text-3xl font-extrabold leading-none text-white font-mono-hud mt-0.5">
-            <span data-testid="hud-eliminations">{hud.eliminations}</span>
-          </div>
-        </div>
+      {/* === TOP-LEFT CLUSTER: SCORE, TIMER, FPS & PING === */}
+      <div className="fixed top-3 left-3 sm:top-5 sm:left-6 flex flex-col items-start gap-1.5">
+        {isMultiplayer ? (
+          <div
+            data-testid="duel-scoreboard"
+            className="flex items-center gap-2.5 sm:gap-4 bg-slate-950/85 border border-slate-700/80 rounded-md px-3 py-2 sm:px-4 sm:py-2.5 shadow-md"
+          >
+            {hud.multiplayerMode === 'tdm' ? (
+              <>
+                <div>
+                  <div className="text-[10px] font-bold tracking-widest uppercase text-sky-300">
+                    {hud.localTeam === 'blue' ? 'Blue (You)' : 'Blue'}
+                  </div>
+                  <div className="font-mono-hud text-xl sm:text-2xl font-extrabold leading-none text-white mt-0.5">
+                    <span data-testid="hud-eliminations">{hud.blueTeamKills}</span>
+                  </div>
+                </div>
 
-        <div className="border-l border-slate-700/75 pl-4">
-          <div className="text-[11px] font-bold tracking-widest uppercase text-slate-300">
-            Time
+                <div className="text-center px-1.5 sm:px-2">
+                  <div className="text-[10px] font-bold tracking-widest uppercase text-amber-300">
+                    TDM · FT{hud.duelKillLimit}
+                  </div>
+                  <div
+                    data-testid="duel-timer"
+                    className={`font-mono-hud text-base sm:text-lg font-bold leading-none mt-0.5 ${
+                      hud.duelTimeRemaining <= 30 ? 'text-rose-400' : 'text-slate-100'
+                    }`}
+                  >
+                    {formatTime(hud.duelTimeRemaining)}
+                  </div>
+                </div>
+
+                <div className="text-right">
+                  <div className="text-[10px] font-bold tracking-widest uppercase text-rose-300">
+                    {hud.localTeam === 'red' ? 'Red (You)' : 'Red'}
+                  </div>
+                  <div
+                    data-testid="hud-opponent-kills"
+                    className="font-mono-hud text-xl sm:text-2xl font-extrabold leading-none text-white mt-0.5"
+                  >
+                    {hud.redTeamKills}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <div className="text-[10px] font-bold tracking-widest uppercase text-sky-300">
+                    {isSpectator ? 'Leader' : 'You'}
+                  </div>
+                  <div className="font-mono-hud text-xl sm:text-2xl font-extrabold leading-none text-white mt-0.5">
+                    <span data-testid="hud-eliminations">{hud.eliminations}</span>
+                  </div>
+                </div>
+
+                <div className="text-center px-1.5 sm:px-2">
+                  <div className="text-[10px] font-bold tracking-widest uppercase text-amber-300">
+                    {hud.multiplayerMode === 'ffa' ? 'FFA' : '1v1'} · FT{hud.duelKillLimit}
+                  </div>
+                  <div
+                    data-testid="duel-timer"
+                    className={`font-mono-hud text-base sm:text-lg font-bold leading-none mt-0.5 ${
+                      hud.duelTimeRemaining <= 30 ? 'text-rose-400' : 'text-slate-100'
+                    }`}
+                  >
+                    {formatTime(hud.duelTimeRemaining)}
+                  </div>
+                </div>
+
+                <div className="text-right">
+                  <div className="text-[10px] font-bold tracking-widest uppercase text-rose-300 max-w-[74px] sm:max-w-[92px] truncate">
+                    {hud.duelOpponentName || (hud.multiplayerMode === 'ffa' ? 'Top Rival' : 'Opponent')}
+                  </div>
+                  <div
+                    data-testid="hud-opponent-kills"
+                    className="font-mono-hud text-xl sm:text-2xl font-extrabold leading-none text-white mt-0.5"
+                  >
+                    {hud.duelOpponentKills}
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div className="hidden sm:block border-l border-slate-700/75 pl-3">
+              <div className="text-[10px] font-bold tracking-widest uppercase text-slate-400">
+                Room
+              </div>
+              <div className="font-mono-hud text-xs font-bold text-amber-400 tracking-wider mt-0.5">
+                {hud.duelRoomCode}
+              </div>
+            </div>
           </div>
-          <div className="font-mono-hud text-xl font-bold leading-none text-slate-100 mt-1">
-            {formatTime(hud.elapsedSeconds)}
+        ) : (
+          <div
+            data-testid="solo-scoreboard"
+            className="flex items-baseline gap-3 sm:gap-5 bg-slate-950/80 border border-slate-700/75 rounded-md px-3 py-2 sm:px-4 sm:py-2.5 shadow-md"
+          >
+            <div>
+              <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
+                Kills
+              </div>
+              <div className="font-display text-3xl font-extrabold leading-none text-white font-mono-hud mt-0.5">
+                <span data-testid="hud-eliminations">{hud.eliminations}</span>
+              </div>
+            </div>
+
+            <div className="border-l border-slate-700/75 pl-4">
+              <div className="text-[11px] font-bold tracking-widest uppercase text-slate-300">
+                Time
+              </div>
+              <div className="font-mono-hud text-xl font-bold leading-none text-slate-100 mt-1">
+                {formatTime(hud.elapsedSeconds)}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* FPS & Ping Counters directly under Kill Counter */}
+        <div
+          data-testid="hud-perf-telemetry"
+          className="flex items-center gap-2.5 bg-slate-950/80 border border-slate-700/75 rounded-md px-2.5 py-1 shadow-md font-mono-hud text-[11px] sm:text-xs font-bold tracking-wider uppercase"
+        >
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400">FPS</span>
+            <span
+              data-testid="hud-fps"
+              className={
+                hud.fps >= 50
+                  ? 'text-emerald-300'
+                  : hud.fps >= 30
+                    ? 'text-amber-300'
+                    : 'text-rose-400'
+              }
+            >
+              {hud.fps}
+            </span>
+          </div>
+
+          <span aria-hidden="true" className="h-3 w-px bg-slate-700/80" />
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400">PING</span>
+            <span
+              data-testid="hud-ping"
+              className={
+                hud.pingMs === null
+                  ? 'text-slate-400'
+                  : hud.pingMs <= 70
+                    ? 'text-emerald-300'
+                    : hud.pingMs <= 140
+                      ? 'text-amber-300'
+                      : 'text-rose-400'
+              }
+            >
+              {hud.pingMs !== null ? `${hud.pingMs} ms` : '--'}
+            </span>
           </div>
         </div>
       </div>
@@ -238,7 +383,8 @@ export const GameHud: React.FC<GameHudProps> = ({
       {hud.calloutText && (
         <div
           key={hud.calloutText}
-          className="fixed top-16 left-1/2 -translate-x-1/2 font-display text-2xl font-extrabold tracking-wider uppercase hud-stroke whitespace-nowrap animate-hud-pop"
+          data-testid="hud-callout"
+          className="fixed top-24 sm:top-16 left-1/2 -translate-x-1/2 font-display text-lg sm:text-2xl font-extrabold tracking-wider uppercase hud-stroke whitespace-nowrap animate-hud-pop"
           style={{
             color:
               hud.calloutType === 'airshot'
@@ -257,7 +403,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
 
       {/* === TOP-RIGHT UTILITY BUTTONS === */}
-      <div className="fixed top-5 right-6 flex items-center gap-2 pointer-events-auto">
+      <div className="fixed top-3 right-3 sm:top-5 sm:right-6 flex items-center gap-1.5 sm:gap-2 pointer-events-auto">
         <button
           type="button"
           tabIndex={-1}
@@ -271,18 +417,20 @@ export const GameHud: React.FC<GameHudProps> = ({
           {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
         </button>
 
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label="Restart match (R)"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onRestart();
-          }}
-          className="w-10 h-10 flex items-center justify-center rounded-md bg-slate-950/75 hover:bg-slate-900 border border-slate-700/80 text-slate-100 transition-colors cursor-pointer"
-        >
-          <RotateCcw className="w-4 h-4" />
-        </button>
+        {!isMultiplayer && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Restart match (R)"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onRestart();
+            }}
+            className="w-10 h-10 flex items-center justify-center rounded-md bg-slate-950/75 hover:bg-slate-900 border border-slate-700/80 text-slate-100 transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" />
+          </button>
+        )}
 
         <button
           type="button"
@@ -301,7 +449,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* === TOP-RIGHT KILL FEED === */}
       {hud.killFeed.length > 0 && (
         <div
-          className="fixed top-18 right-6 flex flex-col items-end gap-1.5 pointer-events-none"
+          className="fixed top-16 right-3 sm:top-18 sm:right-6 flex flex-col items-end gap-1.5 pointer-events-none"
           data-testid="kill-feed"
         >
           {hud.killFeed.map((entry) => (
@@ -361,16 +509,33 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
+      {/* === SPECTATOR OVERLAY BAR === */}
+      {isSpectator && (
+        <div
+          data-testid="spectator-banner"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-slate-950/85 border border-sky-400/50 rounded-md px-5 py-2.5 text-center shadow-lg"
+        >
+          <div className="text-[10px] font-bold tracking-widest uppercase text-sky-300">
+            Challenger Queue · Live Spectator
+          </div>
+          <div className="font-mono-hud text-sm font-bold text-white mt-0.5">
+            Watching: {hud.spectatorTargetName || 'Arena'} · Click / Space to Switch Camera
+          </div>
+        </div>
+      )}
+
       {/* === BOTTOM-LEFT CLUSTER: VITALITY BAR WITH GHOST TRAIL === */}
+      {!isSpectator && (
       <div
         key={`hp-${hud.healSeq}`}
-        className={`fixed bottom-6 left-6 w-60 bg-slate-950/80 border border-slate-700/75 rounded-md px-4 py-3 shadow-md ${
+        data-testid="hud-vitality-card"
+        className={`fixed bottom-3 left-3 w-40 sm:bottom-6 sm:left-6 sm:w-60 bg-slate-950/80 border border-slate-700/75 rounded-md px-2.5 py-2 sm:px-4 sm:py-3 shadow-md ${
           hud.healSeq > 0 ? 'animate-heal-pulse' : ''
         }`}
       >
-        <div className="flex items-end justify-between mb-2">
-          <div className="flex items-center gap-2">
-            <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+        <div className="flex items-end justify-between mb-1.5 sm:mb-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <svg viewBox="0 0 24 24" className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" aria-hidden="true">
               <path
                 d="M12 2 L20 6 V12 C20 17 16.5 20.5 12 22 C7.5 20.5 4 17 4 12 V6 Z"
                 fill="#0f172a"
@@ -384,25 +549,25 @@ export const GameHud: React.FC<GameHudProps> = ({
                 strokeLinecap="round"
               />
             </svg>
-            <span className="text-[11px] font-bold tracking-widest uppercase text-slate-200">
+            <span className="text-[9px] sm:text-[11px] font-bold tracking-wider sm:tracking-widest uppercase text-slate-200">
               Vitality
             </span>
             {hud.respawnShieldTimer > 0 && (
               <span
                 data-testid="respawn-shield-badge"
-                className="px-1.5 py-0.5 rounded-sm bg-sky-500/25 border border-sky-400/70 text-[10px] font-mono-hud font-bold text-sky-200 tracking-wider"
+                className="hidden sm:inline-block px-1.5 py-0.5 rounded-sm bg-sky-500/25 border border-sky-400/70 text-[10px] font-mono-hud font-bold text-sky-200 tracking-wider"
               >
                 SHIELD
               </span>
             )}
           </div>
-          <div className="font-display text-3xl font-extrabold leading-none text-white font-mono-hud">
+          <div className="font-display text-lg sm:text-3xl font-extrabold leading-none text-white font-mono-hud">
             <span data-testid="hud-hp">{hud.hp}</span>
-            <span className="text-base text-slate-400 font-semibold">/{hud.maxHp}</span>
+            <span className="text-xs sm:text-base text-slate-400 font-semibold">/{hud.maxHp}</span>
           </div>
         </div>
 
-        <div className="h-2.5 w-full bg-slate-900 border border-slate-700/80 rounded-sm overflow-hidden relative">
+        <div className="h-2 sm:h-2.5 w-full bg-slate-900 border border-slate-700/80 rounded-sm overflow-hidden relative">
           <div
             className="absolute inset-y-0 left-0 bg-amber-400/75 transition-all duration-300"
             style={{ width: `${ghostPct}%` }}
@@ -416,11 +581,16 @@ export const GameHud: React.FC<GameHudProps> = ({
           />
         </div>
       </div>
+      )}
 
       {/* === BOTTOM-RIGHT CLUSTER: SNIPER AMMO, GRAPPLE & AIRSPEED === */}
-      <div className="fixed bottom-6 right-6 flex flex-col items-end gap-2 bg-slate-950/80 border border-slate-700/75 rounded-md px-4 py-3 shadow-md">
+      {!isSpectator && (
+      <div
+        data-testid="hud-ammo-card"
+        className="fixed bottom-3 right-3 sm:bottom-6 sm:right-6 flex flex-col items-end gap-1.5 sm:gap-2 bg-slate-950/80 border border-slate-700/75 rounded-md px-2.5 py-2 sm:px-4 sm:py-3 shadow-md"
+      >
         {/* Airspeed & Grapple status line */}
-        <div className="flex items-center gap-3 text-xs font-mono-hud text-slate-200">
+        <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs font-mono-hud text-slate-200">
           <span>{hud.speed} m/s</span>
           <span aria-hidden="true" className="text-slate-500">/</span>
           <span
@@ -443,7 +613,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         {/* Ammo & Pips */}
         <div
           key={`ammo-${hud.ammoRefillSeq}`}
-          className={`flex items-center gap-3 ${
+          className={`flex items-center gap-2 sm:gap-3 ${
             hud.ammoRefillSeq > 0 ? 'animate-ammo-pulse' : ''
           }`}
         >
@@ -453,7 +623,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               return (
                 <div
                   key={idx}
-                  className="w-2 h-6 rounded-[2px] border transition-all duration-150"
+                  className="w-1.5 h-4 sm:w-2 sm:h-6 rounded-[2px] border transition-all duration-150"
                   style={{
                     backgroundColor: filled ? '#f59e0b' : 'rgba(15, 23, 42, 0.75)',
                     borderColor: filled ? '#fef08a' : '#475569',
@@ -463,19 +633,19 @@ export const GameHud: React.FC<GameHudProps> = ({
               );
             })}
           </div>
-          <div className="text-right min-w-[3.2rem]">
+          <div className="text-right min-w-[2.4rem] sm:min-w-[3.2rem]">
             <div
-              className="font-display text-3xl font-extrabold leading-none text-white font-mono-hud"
+              className="font-display text-xl sm:text-3xl font-extrabold leading-none text-white font-mono-hud"
               data-testid="hud-ammo"
             >
               {hud.ammo}
-              <span className="text-base text-slate-300">/{hud.maxAmmo}</span>
+              <span className="text-xs sm:text-base text-slate-300">/{hud.maxAmmo}</span>
             </div>
           </div>
         </div>
 
         {hud.reloading && (
-          <div className="w-36 h-1.5 bg-slate-900 border border-slate-700/80 rounded-sm overflow-hidden">
+          <div className="w-28 sm:w-36 h-1.5 bg-slate-900 border border-slate-700/80 rounded-sm overflow-hidden">
             <div
               className="h-full bg-amber-400 transition-all duration-75"
               style={{ width: `${Math.round(hud.reloadProgress * 100)}%` }}
@@ -483,10 +653,11 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         )}
 
-        <div className="text-[11px] text-slate-300">
+        <div className="hidden sm:block text-[11px] text-slate-300">
           {hud.toggleSniper ? 'Toggle' : 'Hold'} {formatControlCode(hud.controls.scope)} / RMB Scope · {formatControlCode(hud.controls.shoot)} Shoot · {formatControlCode(hud.controls.reload)} Reload · {formatControlCode(hud.controls.inspect)} Inspect
         </div>
       </div>
+      )}
     </div>
   );
 };

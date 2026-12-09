@@ -1,5 +1,5 @@
-import { getLookDirection, raycastBoxes } from './physics';
-import { ArenaBox, BotEntity, PlayerState, Vec3 } from './types';
+import { getLookDirection, raycastBoxes } from './physics.ts';
+import type { ArenaBox, BotEntity, PlayerState, Vec3 } from './types.ts';
 
 export const MAX_HEALTH = 200;
 export const SNIPER_BODY_DAMAGE = 100;
@@ -524,3 +524,169 @@ export function applyDamageWithShield(
   }
   return { blocked: false, remainingHp: damageEntity(entity, amount) };
 }
+
+export interface TargetRayCandidate {
+  id: string;
+  pos: Vec3;
+  alive: boolean;
+}
+
+export interface TargetRayHitResult {
+  targetId: string | null;
+  headshot: boolean;
+  endPoint: Vec3;
+}
+
+export function resolveTargetRayHit(
+  eyeOrigin: Vec3,
+  aimDir: Vec3,
+  targets: TargetRayCandidate[],
+  boxes: ArenaBox[]
+): TargetRayHitResult {
+  const wallHit = raycastBoxes(eyeOrigin, aimDir, boxes, SNIPER_MAX_RANGE, false);
+  const maxCheckDist = wallHit ? wallHit.distance : SNIPER_MAX_RANGE;
+
+  let bestTarget: TargetRayCandidate | null = null;
+  let bestDist = maxCheckDist;
+  let bestHeadshot = false;
+
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
+    if (!target.alive) continue;
+
+    const headCenter: Vec3 = {
+      x: target.pos.x,
+      y: target.pos.y + BOT_HEAD_CENTER_Y,
+      z: target.pos.z,
+    };
+    const headT = intersectRaySphere(eyeOrigin, aimDir, headCenter, BOT_HEAD_RADIUS);
+    if (headT !== null && headT < bestDist) {
+      bestDist = headT;
+      bestTarget = target;
+      bestHeadshot = true;
+      continue;
+    }
+
+    const bodyT = intersectRayBotCylinder(
+      eyeOrigin,
+      aimDir,
+      target.pos,
+      BOT_BODY_RADIUS,
+      BOT_BODY_HEIGHT
+    );
+    if (bodyT !== null && bodyT < bestDist) {
+      bestDist = bodyT;
+      bestTarget = target;
+      bestHeadshot = false;
+    }
+  }
+
+  let endPoint: Vec3 = {
+    x: eyeOrigin.x + aimDir.x * bestDist,
+    y: eyeOrigin.y + aimDir.y * bestDist,
+    z: eyeOrigin.z + aimDir.z * bestDist,
+  };
+
+  if (!bestTarget) {
+    let bestScore = Infinity;
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i];
+      if (!target.alive) continue;
+
+      const headCenter: Vec3 = {
+        x: target.pos.x,
+        y: target.pos.y + BOT_HEAD_CENTER_Y,
+        z: target.pos.z,
+      };
+      const hx = headCenter.x - eyeOrigin.x;
+      const hy = headCenter.y - eyeOrigin.y;
+      const hz = headCenter.z - eyeOrigin.z;
+      const tHead = hx * aimDir.x + hy * aimDir.y + hz * aimDir.z;
+
+      if (tHead > 0.5 && tHead <= SNIPER_MAX_RANGE) {
+        const rayX = eyeOrigin.x + aimDir.x * tHead;
+        const rayY = eyeOrigin.y + aimDir.y * tHead;
+        const rayZ = eyeOrigin.z + aimDir.z * tHead;
+        const perpHead = Math.hypot(
+          headCenter.x - rayX,
+          headCenter.y - rayY,
+          headCenter.z - rayZ
+        );
+        const maxHeadCatch = BOT_HEAD_RADIUS + Math.min(0.18, tHead * 0.015);
+        if (perpHead <= maxHeadCatch) {
+          const distHead = Math.hypot(hx, hy, hz);
+          const wallBlock = raycastBoxes(
+            eyeOrigin,
+            { x: hx / distHead, y: hy / distHead, z: hz / distHead },
+            boxes,
+            Math.max(0.1, distHead - BOT_HEAD_RADIUS * 0.5),
+            false
+          );
+          if (!wallBlock) {
+            const score = Math.max(0, perpHead - BOT_HEAD_RADIUS) / Math.max(1, tHead);
+            if (score < bestScore) {
+              bestScore = score;
+              bestTarget = target;
+              bestHeadshot = true;
+              endPoint = headCenter;
+            }
+            continue;
+          }
+        }
+      }
+
+      const midY = target.pos.y + BOT_BODY_HEIGHT * 0.55;
+      const bx = target.pos.x - eyeOrigin.x;
+      const by = midY - eyeOrigin.y;
+      const bz = target.pos.z - eyeOrigin.z;
+      const tBody = bx * aimDir.x + by * aimDir.y + bz * aimDir.z;
+
+      if (tBody > 0.5 && tBody <= SNIPER_MAX_RANGE) {
+        const rayX = eyeOrigin.x + aimDir.x * tBody;
+        const rayY = eyeOrigin.y + aimDir.y * tBody;
+        const rayZ = eyeOrigin.z + aimDir.z * tBody;
+        const clampedY = Math.max(
+          target.pos.y + 0.25,
+          Math.min(target.pos.y + BOT_BODY_HEIGHT - 0.1, rayY)
+        );
+        const perpBody = Math.hypot(
+          target.pos.x - rayX,
+          clampedY - rayY,
+          target.pos.z - rayZ
+        );
+        const maxBodyCatch = BOT_BODY_RADIUS + Math.min(0.38, tBody * 0.028);
+        if (perpBody <= maxBodyCatch) {
+          const hitPoint: Vec3 = { x: target.pos.x, y: clampedY, z: target.pos.z };
+          const tx = hitPoint.x - eyeOrigin.x;
+          const ty = hitPoint.y - eyeOrigin.y;
+          const tz = hitPoint.z - eyeOrigin.z;
+          const distBody = Math.hypot(tx, ty, tz);
+          const wallBlock = raycastBoxes(
+            eyeOrigin,
+            { x: tx / distBody, y: ty / distBody, z: tz / distBody },
+            boxes,
+            Math.max(0.1, distBody - BOT_BODY_RADIUS * 0.5),
+            false
+          );
+          if (!wallBlock) {
+            const score =
+              (Math.max(0, perpBody - BOT_BODY_RADIUS) + 0.04) / Math.max(1, tBody);
+            if (score < bestScore) {
+              bestScore = score;
+              bestTarget = target;
+              bestHeadshot = false;
+              endPoint = hitPoint;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    targetId: bestTarget ? bestTarget.id : null,
+    headshot: bestTarget ? bestHeadshot : false,
+    endPoint,
+  };
+}
+

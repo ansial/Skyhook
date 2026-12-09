@@ -1,9 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
 import { PauseModal, RespawnModal } from './components/GameModals';
+import {
+  MultiplayerLobbyModal,
+  MultiplayerResultsModal,
+} from './components/MultiplayerModals';
 import { TitleScreen } from './components/TitleScreen';
 import { SkyhookEngine } from './game/engine';
 import { DEFAULT_CONTROL_BINDINGS, DEFAULT_SOUND_SETTINGS } from './game/controls';
+import { MultiplayerClient } from './game/multiplayerClient';
+import {
+  DUEL_DURATION_SEC,
+  DUEL_KILL_LIMIT,
+  extractInviteRoomCode,
+  MultiplayerRoomSnapshot,
+  PublicRoomSummary,
+  RoomVisibility,
+} from './game/multiplayerShared';
 import { HudSnapshot } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -48,13 +61,78 @@ const INITIAL_HUD: HudSnapshot = {
   inspecting: false,
   killFeed: [],
   sniperColorId: 'cobalt-sky',
+  mapColorId: 'white',
+  matchMode: 'singleplayer',
+  multiplayerMode: '1v1',
+  multiplayerRole: null,
+  localTeam: null,
+  blueTeamKills: 0,
+  redTeamKills: 0,
+  duelRoomCode: '',
+  duelOpponentName: '',
+  duelOpponentKills: 0,
+  duelOpponentHp: 200,
+  duelOpponentMaxHp: 200,
+  duelKillLimit: DUEL_KILL_LIMIT,
+  duelTimeRemaining: DUEL_DURATION_SEC,
+  duelWinnerId: null,
+  duelWinnerName: '',
+  duelWinReason: null,
+  duelIsWinner: null,
+  spectatorTargetName: '',
+  fps: 60,
+  pingMs: null,
 };
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<SkyhookEngine | null>(null);
+  const mpClientRef = useRef<MultiplayerClient | null>(null);
+
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [webglError, setWebglError] = useState<string | null>(null);
+
+  const [invitedRoomCode, setInvitedRoomCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const isAutostart =
+      new URLSearchParams(window.location.search).get('autostart') === '1';
+    return isAutostart ? null : extractInviteRoomCode(window.location.search);
+  });
+  const [mpModalOpen, setMpModalOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const isAutostart =
+      new URLSearchParams(window.location.search).get('autostart') === '1';
+    return !isAutostart && extractInviteRoomCode(window.location.search) !== null;
+  });
+  const [mpRoom, setMpRoom] = useState<MultiplayerRoomSnapshot | null>(null);
+  const [mpLocalPlayerId, setMpLocalPlayerId] = useState<string | null>(null);
+  const [mpConnecting, setMpConnecting] = useState(false);
+  const [mpError, setMpError] = useState<string | null>(null);
+  const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
+  const [roomsLoading, setRoomsLoading] = useState(false);
+  const [createVisibility, setCreateVisibility] = useState<RoomVisibility>('public');
+  const [mpNickname, setMpNickname] = useState<string>(() => {
+    try {
+      return localStorage.getItem('skyhook_nickname') || 'SKYHOOKER';
+    } catch {
+      return 'SKYHOOKER';
+    }
+  });
+
+  const hudRef = useRef(hud);
+  hudRef.current = hud;
+
+  const clearInviteFromUrl = useCallback(() => {
+    setInvitedRoomCode(null);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('room')) {
+        url.searchParams.delete('room');
+        const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -70,7 +148,75 @@ export default function App() {
         autostart
       );
       engineRef.current = engine;
+
+      const client = new MultiplayerClient();
+      mpClientRef.current = client;
+
+      client.setHandlers({
+        onWelcome: (playerId, room) => {
+          setMpLocalPlayerId(playerId);
+          setMpRoom(room);
+          setMpConnecting(false);
+          setMpError(null);
+          clearInviteFromUrl();
+          if (room.status === 'playing') {
+            setMpModalOpen(false);
+            engine.startMultiplayerMatch(room, playerId, client);
+          }
+        },
+        onRoomState: (room) => {
+          setMpRoom(room);
+          if (room.status === 'lobby' && hudRef.current.matchMode === 'multiplayer') {
+            engine.exitMultiplayerToTitle();
+            setMpModalOpen(true);
+          } else if (room.status === 'playing') {
+            engine.applyMultiplayerRoomState(room);
+          }
+        },
+        onMatchStarted: (room) => {
+          setMpRoom(room);
+          setMpModalOpen(false);
+          const pid = client.getLocalPlayerId();
+          if (pid) {
+            engine.startMultiplayerMatch(room, pid, client);
+          }
+        },
+        onShotResult: (msg) => {
+          engine.handleMultiplayerShotResult(msg);
+        },
+        onKillEvent: (event, room) => {
+          setMpRoom(room);
+          engine.handleMultiplayerKillEvent(event, room);
+        },
+        onPlayerRespawned: (playerId, spawn, room) => {
+          setMpRoom(room);
+          engine.handleMultiplayerPlayerRespawned(playerId, spawn, room);
+        },
+        onMatchEnded: (room) => {
+          setMpRoom(room);
+          engine.handleMultiplayerMatchEnded(room);
+        },
+        onRoomsList: (rooms) => {
+          setPublicRooms(rooms);
+          setRoomsLoading(false);
+        },
+        onError: (message, code) => {
+          setMpConnecting(false);
+          setMpError(message);
+          if (code === 'ROOM_NOT_FOUND' || code === 'ROOM_FULL') {
+            clearInviteFromUrl();
+          }
+        },
+        onConnectionChange: (connected) => {
+          if (!connected) {
+            setMpConnecting(false);
+          }
+        },
+      });
+
       return () => {
+        client.disconnect();
+        mpClientRef.current = null;
         engine.dispose();
         engineRef.current = null;
       };
@@ -81,6 +227,93 @@ export default function App() {
       return undefined;
     }
   }, []);
+
+  const refreshPublicRooms = useCallback(async () => {
+    setRoomsLoading(true);
+    try {
+      const res = await fetch('/api/rooms');
+      if (res.ok) {
+        const data = (await res.json()) as { rooms?: PublicRoomSummary[] };
+        if (Array.isArray(data.rooms)) {
+          setPublicRooms(data.rooms);
+        }
+      }
+    } catch {
+      // Fall back to WebSocket rooms_list stream
+    } finally {
+      setRoomsLoading(false);
+    }
+    mpClientRef.current?.subscribeRooms().catch(() => {
+      setRoomsLoading(false);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (hud.phase === 'title' && mpModalOpen && !mpRoom && !invitedRoomCode) {
+      refreshPublicRooms();
+      return () => {
+        mpClientRef.current?.unsubscribeRooms();
+      };
+    }
+    mpClientRef.current?.unsubscribeRooms();
+    return undefined;
+  }, [hud.phase, mpModalOpen, mpRoom, invitedRoomCode, refreshPublicRooms]);
+
+  const handleNicknameChange = useCallback((name: string) => {
+    setMpNickname(name);
+    try {
+      localStorage.setItem('skyhook_nickname', name);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const handleCreateRoom = useCallback(
+    async (name: string, visibility: RoomVisibility) => {
+      const client = mpClientRef.current;
+      if (!client) return;
+      setMpError(null);
+      setMpConnecting(true);
+      try {
+        await client.createRoom(name, hudRef.current.sniperColorId, visibility);
+      } catch (err) {
+        setMpConnecting(false);
+        setMpError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to connect to multiplayer server.'
+        );
+      }
+    },
+    []
+  );
+
+  const handleJoinRoom = useCallback(async (code: string, name: string) => {
+    const client = mpClientRef.current;
+    if (!client) return;
+    setMpError(null);
+    setMpConnecting(true);
+    try {
+      await client.joinRoom(code, name, hudRef.current.sniperColorId);
+    } catch (err) {
+      setMpConnecting(false);
+      setMpError(
+        err instanceof Error ? err.message : 'Unable to connect to multiplayer server.'
+      );
+    }
+  }, []);
+
+  const handleLeaveRoom = useCallback(() => {
+    mpClientRef.current?.leaveRoom();
+    setMpRoom(null);
+    setMpLocalPlayerId(null);
+    setMpError(null);
+    setMpModalOpen(false);
+    clearInviteFromUrl();
+    if (hudRef.current.matchMode === 'multiplayer') {
+      engineRef.current?.exitMultiplayerToTitle();
+    }
+  }, [clearInviteFromUrl]);
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-slate-950">
@@ -105,6 +338,42 @@ export default function App() {
       {!webglError && hud.phase === 'title' && (
         <TitleScreen
           onStartSingleplayer={() => engineRef.current?.startMatch()}
+          onOpenMultiplayer={() => {
+            setMpError(null);
+            setMpModalOpen(true);
+          }}
+        />
+      )}
+
+      {!webglError && hud.phase === 'title' && mpModalOpen && (
+        <MultiplayerLobbyModal
+          room={mpRoom}
+          localPlayerId={mpLocalPlayerId}
+          nickname={mpNickname}
+          onNicknameChange={handleNicknameChange}
+          invitedRoomCode={invitedRoomCode}
+          onDismissInvite={clearInviteFromUrl}
+          publicRooms={publicRooms}
+          roomsLoading={roomsLoading}
+          onRefreshRooms={refreshPublicRooms}
+          createVisibility={createVisibility}
+          onCreateVisibilityChange={setCreateVisibility}
+          connecting={mpConnecting}
+          errorMessage={mpError}
+          onClearError={() => setMpError(null)}
+          onCreateRoom={handleCreateRoom}
+          onJoinRoom={handleJoinRoom}
+          onSetMode={(mode) => mpClientRef.current?.setMode(mode)}
+          onSetVisibility={(vis) => mpClientRef.current?.setVisibility(vis)}
+          onSwitchTeam={(team) => mpClientRef.current?.switchTeam(team)}
+          onToggleReady={() => mpClientRef.current?.toggleReady()}
+          onStartMatch={() => mpClientRef.current?.startMatch()}
+          onLeaveRoom={handleLeaveRoom}
+          onCloseModal={() => {
+            setMpError(null);
+            clearInviteFromUrl();
+            setMpModalOpen(false);
+          }}
         />
       )}
 
@@ -119,10 +388,14 @@ export default function App() {
 
       {!webglError && hud.phase === 'paused' && (
         <PauseModal
+          matchMode={hud.matchMode}
           sensitivity={hud.sensitivity}
           onSensitivityChange={(value) => engineRef.current?.setSensitivity(value)}
           sniperColorId={hud.sniperColorId}
           onCycleSniperColor={() => engineRef.current?.cycleSniperColor()}
+          mapColorId={hud.mapColorId}
+          onCycleMapColor={() => engineRef.current?.cycleMapColor()}
+          onSelectMapColor={(id) => engineRef.current?.setMapColor(id)}
           toggleSniper={hud.toggleSniper}
           onToggleSniperChange={(enabled) =>
             engineRef.current?.setToggleSniper(enabled)
@@ -148,7 +421,7 @@ export default function App() {
           onResetControls={() => engineRef.current?.resetControls()}
           onResume={() => engineRef.current?.resumeMatch()}
           onRestart={() => engineRef.current?.startMatch()}
-          onTitle={() => engineRef.current?.returnToTitle()}
+          onTitle={handleLeaveRoom}
         />
       )}
 
@@ -156,7 +429,23 @@ export default function App() {
         <RespawnModal
           hud={hud}
           onRespawn={() => engineRef.current?.respawnPlayer()}
-          onTitle={() => engineRef.current?.returnToTitle()}
+          onTitle={() => {
+            if (hud.matchMode === 'multiplayer') {
+              handleLeaveRoom();
+            } else {
+              engineRef.current?.returnToTitle();
+            }
+          }}
+        />
+      )}
+
+      {!webglError && hud.phase === 'ended' && hud.matchMode === 'multiplayer' && (
+        <MultiplayerResultsModal
+          hud={hud}
+          room={mpRoom}
+          localPlayerId={mpLocalPlayerId}
+          onRematch={() => mpClientRef.current?.rematch()}
+          onLeaveRoom={handleLeaveRoom}
         />
       )}
     </main>

@@ -1,165 +1,115 @@
-import React, { useState } from 'react';
+import React from 'react';
 
 interface TitleScreenProps {
   onStartSingleplayer: () => void;
+  onOpenMultiplayer: () => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   onStartSingleplayer,
+  onOpenMultiplayer,
 }) => {
-  const [multiplayerNoticeOpen, setMultiplayerNoticeOpen] = useState(false);
-
   return (
     <div
-      className="fixed inset-0 z-20 flex flex-col justify-between p-6 md:p-12 pointer-events-none"
+      className="fixed inset-0 z-20 flex flex-col justify-between p-6 sm:p-10 md:p-14 pointer-events-none"
       style={{
         background:
-          'linear-gradient(90deg, rgba(11, 18, 32, 0.88) 0%, rgba(11, 18, 32, 0.66) 44%, rgba(11, 18, 32, 0.16) 76%, rgba(11, 18, 32, 0.28) 100%)',
+          'linear-gradient(90deg, rgba(9, 14, 24, 0.84) 0%, rgba(9, 14, 24, 0.52) 34%, rgba(9, 14, 24, 0.08) 64%, rgba(9, 14, 24, 0) 100%)',
       }}
     >
-      {/* Top-Left Brand Emblem */}
-      <div className="flex items-center gap-3">
+      {/* Top-Left Minimal Emblem */}
+      <div className="flex items-center">
         <svg
           viewBox="0 0 40 40"
-          className="w-9 h-9 shrink-0"
+          className="w-8 h-8 shrink-0 drop-shadow-[0_2px_8px_rgba(9,14,24,0.7)]"
           aria-hidden="true"
         >
           <polygon
             points="20,2 37,11 37,29 20,38 3,29 3,11"
-            fill="#0f172a"
+            fill="#0b1220"
             stroke="#38bdf8"
-            strokeWidth="2.5"
+            strokeWidth="2.4"
           />
           <path d="M20 8 L28 20 L20 17 L12 20 Z" fill="#f59e0b" />
-          <circle cx="20" cy="24" r="3.5" fill="#f8fafc" />
+          <circle cx="20" cy="24" r="3.2" fill="#f8fafc" />
           <line
             x1="20"
-            y1="27.5"
+            y1="27.2"
             x2="20"
-            y2="35"
+            y2="34.5"
             stroke="#38bdf8"
             strokeWidth="2.2"
           />
         </svg>
-        <span className="font-display text-xl font-bold tracking-wider text-slate-100 hud-text-shadow">
-          SKYHOOK ARENA
-        </span>
       </div>
 
-      {/* Left Negative-Space Main Menu & Mode Selection */}
-      <div className="w-full max-w-2xl my-auto pointer-events-auto">
-        <svg
-          viewBox="0 0 540 124"
-          className="w-full max-w-[440px] h-auto mb-3 overflow-visible"
-          role="img"
-          aria-label="SKYHOOK"
-        >
-          <path d="M6 16 L28 6 L28 26 Z" fill="#f59e0b" />
-          <line
-            x1="36"
-            y1="16"
-            x2="178"
-            y2="16"
-            stroke="#38bdf8"
-            strokeWidth="2.5"
-          />
-          <text
-            x="4"
-            y="102"
-            fill="#f8fafc"
-            fontFamily="'Barlow Condensed', sans-serif"
-            fontWeight="800"
-            fontSize="98"
-            letterSpacing="4"
-            stroke="#0b1220"
-            strokeWidth="6"
-            paintOrder="stroke fill"
+      {/* Left-Rail Command Menu */}
+      <div className="w-full max-w-[330px] sm:max-w-[360px] my-auto pointer-events-auto">
+        <div className="flex items-center gap-2.5 mb-2" aria-hidden="true">
+          <svg viewBox="0 0 18 16" className="w-4 h-3.5 shrink-0">
+            <path d="M0 8 L16 1 L16 15 Z" fill="#f59e0b" />
+          </svg>
+          <span className="h-[2px] w-24 bg-sky-400/90" />
+        </div>
+
+        <h1 className="font-display text-6xl sm:text-7xl md:text-8xl font-extrabold tracking-[0.06em] uppercase text-slate-50 leading-[0.9] hud-text-shadow select-none">
+          SKYHOOK
+        </h1>
+
+        <div
+          className="mt-5 mb-6 h-px w-full bg-gradient-to-r from-white/25 via-white/10 to-transparent"
+          aria-hidden="true"
+        />
+
+        <nav aria-label="Game Modes" className="flex flex-col gap-3">
+          <button
+            type="button"
+            data-start="true"
+            onClick={onStartSingleplayer}
+            className="group w-full px-6 py-4 bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-slate-950 font-display text-2xl font-bold tracking-[0.09em] uppercase rounded-sm shadow-lg transition-all duration-150 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 cursor-pointer flex items-center justify-between"
           >
-            SKYHOOK
-          </text>
-        </svg>
-
-        <p className="text-sm md:text-base text-slate-200 max-w-lg mb-6 leading-relaxed hud-text-shadow">
-          Launch off elevated catwalks, latch your air grapple onto sky rings,
-          and land precision sniper shots across an architectural arena.
-        </p>
-
-        {/* Singleplayer / Multiplayer Mode Sections */}
-        <section
-          aria-label="Game Modes"
-          className="grid grid-cols-1 sm:grid-cols-2 gap-4"
-        >
-          {/* Singleplayer Section */}
-          <div className="bg-slate-900/85 border border-sky-400/35 rounded-lg p-5 flex flex-col justify-between gap-4 shadow-xl">
-            <div>
-              <div className="flex items-baseline justify-between gap-3 mb-1.5">
-                <h2 className="font-display text-2xl font-bold tracking-wider uppercase text-slate-50">
-                  Singleplayer
-                </h2>
-                <span className="text-xs text-sky-300 whitespace-nowrap">
-                  Available Now
-                </span>
-              </div>
-              <div className="text-xs text-slate-300/85 mb-2.5">
-                Solo Arena · AI Bots · High Score
-              </div>
-              <p className="text-sm text-slate-200/95 leading-snug">
-                Jump into the current arena against overwatch, marksman, and
-                rusher bots.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              data-start="true"
-              onClick={onStartSingleplayer}
-              className="w-full px-6 py-3 bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-slate-950 font-display text-xl font-bold tracking-wider uppercase rounded-md shadow-md transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 cursor-pointer whitespace-nowrap shrink-0"
+            <span>Singleplayer</span>
+            <svg
+              viewBox="0 0 20 20"
+              className="w-5 h-5 shrink-0 transition-transform duration-150 group-hover:translate-x-1"
+              fill="none"
+              aria-hidden="true"
             >
-              Play Singleplayer
-            </button>
-          </div>
+              <path
+                d="M4 10H15M15 10L10.5 5.5M15 10L10.5 14.5"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="square"
+              />
+            </svg>
+          </button>
 
-          {/* Multiplayer Section */}
-          <div className="bg-slate-900/75 border border-slate-700/80 rounded-lg p-5 flex flex-col justify-between gap-4 shadow-xl">
-            <div>
-              <div className="flex items-baseline justify-between gap-3 mb-1.5">
-                <h2 className="font-display text-2xl font-bold tracking-wider uppercase text-slate-100">
-                  Multiplayer
-                </h2>
-                <span className="text-xs text-slate-400 whitespace-nowrap">
-                  Coming Later
-                </span>
-              </div>
-              <div className="text-xs text-slate-400 mb-2.5">
-                Online Lobbies · PvP Arena
-              </div>
-              <p
-                role={multiplayerNoticeOpen ? 'status' : undefined}
-                className="text-sm text-slate-300 leading-snug"
-              >
-                {multiplayerNoticeOpen
-                  ? 'Multiplayer is not set up yet. Open Singleplayer to play the full arena now.'
-                  : 'Head-to-head sniper duels and shared arena lobbies.'}
-              </p>
-            </div>
-
-            <button
-              type="button"
-              data-testid="multiplayer-mode-button"
-              onClick={() => setMultiplayerNoticeOpen((prev) => !prev)}
-              className="w-full px-6 py-3 bg-slate-800 hover:bg-slate-700 active:bg-slate-800 text-slate-100 border border-slate-600/80 font-display text-xl font-bold tracking-wider uppercase rounded-md transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 cursor-pointer whitespace-nowrap shrink-0"
+          <button
+            type="button"
+            data-testid="multiplayer-mode-button"
+            onClick={onOpenMultiplayer}
+            className="group w-full px-6 py-4 bg-slate-950/75 hover:bg-slate-900/90 active:bg-slate-950 backdrop-blur-md border border-white/20 border-l-4 border-l-sky-400 hover:border-sky-400/80 text-slate-50 font-display text-2xl font-bold tracking-[0.09em] uppercase rounded-sm shadow-lg transition-all duration-150 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 cursor-pointer flex items-center justify-between"
+          >
+            <span>Multiplayer</span>
+            <svg
+              viewBox="0 0 20 20"
+              className="w-5 h-5 shrink-0 text-sky-400 transition-transform duration-150 group-hover:translate-x-1"
+              fill="none"
+              aria-hidden="true"
             >
-              {multiplayerNoticeOpen ? 'Close Notice' : 'Multiplayer'}
-            </button>
-          </div>
-        </section>
+              <path
+                d="M4 10H15M15 10L10.5 5.5M15 10L10.5 14.5"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="square"
+              />
+            </svg>
+          </button>
+        </nav>
       </div>
 
-      {/* Bottom Safe-Margin Flat Control Hint */}
-      <div className="text-xs md:text-sm text-slate-200/90 tracking-wide hud-text-shadow">
-        WASD Move · Space Jump / Air Grapple · Hold 2 Scope · MB1 Shoot · R
-        Reload · Esc Pause
-      </div>
+      {/* Bottom Safe-Margin Spacer */}
+      <div className="h-6" aria-hidden="true" />
     </div>
   );
 };

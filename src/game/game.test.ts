@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   ARENA_BOXES,
   ARENA_RAMPS,
+  BOT_SPAWNS,
   GRAPPLE_POINTS,
   PLAYER_SPAWN,
 } from './arenaData';
@@ -30,14 +31,45 @@ import {
   startSniperReload,
   tickWeaponAndVitals,
 } from './combat';
-import { BotEntity, InputState } from './types';
+import {
+  BotEntity,
+  computeFpsValue,
+  computePingMs,
+  getMapColorScheme,
+  InputState,
+  MAP_COLOR_SCHEMES,
+} from './types';
 import {
   computeCategoryVolume,
   DEFAULT_CONTROL_BINDINGS,
   formatControlCode,
   rebindControl,
 } from './controls';
-import { LANDING_SFX_START_OFFSET_SEC } from './audio';
+import {
+  computeInspectPlayDuration,
+  INSPECT_SFX_TRIM_END_SEC,
+  LANDING_SFX_START_OFFSET_SEC,
+} from './audio';
+import {
+  buildInviteUrl,
+  DUEL_DURATION_SEC,
+  DUEL_KILL_LIMIT,
+  DUEL_RESPAWN_DELAY_SEC,
+  DUEL_RESPAWN_SHIELD_SEC,
+  DUEL_ROUND_REDEPLOY_DELAY_SEC,
+  DUEL_SPAWNS,
+  extractInviteRoomCode,
+  FFA_KILL_LIMIT,
+  FFA_SPAWNS,
+  MAX_ROOM_PLAYERS,
+  MultiplayerRoomStore,
+  OPPOSITE_SPAWN_PAIRS,
+  ROOM_CODE_LENGTH,
+  ROOM_MODE_INFO,
+  TDM_BLUE_SPAWNS,
+  TDM_KILL_LIMIT,
+  TDM_RED_SPAWNS,
+} from './multiplayerShared';
 
 function emptyInput(): InputState {
   return {
@@ -455,3 +487,435 @@ test('high-speed vertical grapple or fall cannot pass through elevated catwalk l
   assert.equal(aboveCatwalk.pos.y, 6.0, 'Player must land on top of catwalk instead of tunneling');
   assert.equal(aboveCatwalk.grounded, true);
 });
+
+test('multiplayer rooms use 6-char codes, cap at 8 human players with zero bots, and rotate queued challengers', () => {
+  const store = new MultiplayerRoomStore();
+  const created = store.createRoom('p1', 'HostOne');
+  assert.equal(created.ok, true);
+  assert.equal(created.room.code.length, ROOM_CODE_LENGTH);
+  assert.equal(created.room.maxPlayers, MAX_ROOM_PLAYERS);
+  assert.equal(created.room.players.length, 1);
+  assert.equal(created.room.players[0].role, 'duelist');
+
+  // Invalid or unknown code rejected
+  const badCode = store.joinRoom('ZZ', 'p2', 'Bad');
+  assert.equal(badCode.ok, false);
+  const missingRoom = store.joinRoom('AAAAAA', 'p2', 'Missing');
+  if (!missingRoom.ok) {
+    assert.equal(missingRoom.errorCode, 'ROOM_NOT_FOUND');
+  } else {
+    assert.fail('Missing room should fail');
+  }
+
+  // Players 2..8 join cleanly: slot 1 is duelist, 3..8 are spectators
+  for (let i = 2; i <= MAX_ROOM_PLAYERS; i++) {
+    const joined = store.joinRoom(created.room.code, `p${i}`, `Player${i}`);
+    assert.equal(joined.ok, true);
+    if (joined.ok) {
+      const p = joined.room.players.find((pl) => pl.id === `p${i}`)!;
+      assert.equal(p.role, i === 2 ? 'duelist' : 'spectator');
+    }
+  }
+
+  // 9th player rejected cleanly
+  const overflow = store.joinRoom(created.room.code, 'p9', 'Overflow');
+  assert.equal(overflow.ok, false);
+  if (!overflow.ok) {
+    assert.equal(overflow.errorCode, 'ROOM_FULL');
+  }
+
+  // Start requires both duelists ready
+  assert.equal(store.startMatch('p1').ok, false);
+  store.setReady('p1', true);
+  assert.equal(store.startMatch('p1').ok, false);
+  store.setReady('p2', true);
+  const started = store.startMatch('p1');
+  assert.equal(started.ok, true);
+  if (started.ok) {
+    assert.equal(started.room.status, 'playing');
+    assert.equal(started.room.duelistIds[0], 'p1');
+    assert.equal(started.room.duelistIds[1], 'p2');
+    assert.equal(started.room.spectatorQueueIds.length, 6);
+  }
+
+  // Rematch rotates p3 from challenger queue into active duelist slot
+  store.leaveRoom('p2'); // p3 promotes immediately during active match
+  const snapAfterLeave = store.getRoomSnapshot(created.room.code)!;
+  assert.equal(snapAfterLeave.duelistIds[1], 'p3');
+});
+
+test('multiplayer 1v1 duel enforces 0.5s respawn shield, both-player random opposite redeploy on kill, 15-kill win, and 5-minute timer', () => {
+  const store = new MultiplayerRoomStore();
+  const c = store.createRoom('p1', 'Alpha');
+  store.joinRoom(c.room.code, 'p2', 'Bravo');
+  store.setReady('p1', true);
+  store.setReady('p2', true);
+  const startRes = store.startMatch('p1');
+  assert.equal(startRes.ok, true);
+  store.tick(DUEL_RESPAWN_SHIELD_SEC + 0.1);
+
+  // Move duelists into unobstructed mid-arena line of sight on top of flat terrace/open lane
+  store.updatePlayerState('p1', {
+    pos: { x: 0, y: 10, z: 20 },
+    vel: { x: 0, y: 0, z: 0 },
+    yaw: 0,
+    pitch: 0,
+    scoped: true,
+    grappleActive: false,
+    grapplePoint: null,
+  });
+  store.updatePlayerState('p2', {
+    pos: { x: 0, y: 10, z: 0 },
+    vel: { x: 0, y: 0, z: 0 },
+    yaw: Math.PI,
+    pitch: 0,
+    scoped: false,
+    grappleActive: false,
+    grapplePoint: null,
+  });
+
+  // First shot hits p2 for 200 headshot -> p2 eliminated (p1 kills = 1)
+  const origin = { x: 0, y: 11.75, z: 20 };
+  const aimDir = getLookDirection(0, Math.atan2(1.62 - 1.75, 20));
+  const killShot = store.handleShot('p1', origin, aimDir, false, false);
+  assert.ok(killShot !== null && killShot.fired);
+  assert.equal(killShot.hitPlayerId, 'p2');
+  assert.equal(killShot.headshot, true);
+  assert.equal(killShot.killed, true);
+  assert.equal(killShot.room?.players.find((p) => p.id === 'p1')?.kills, 1);
+  assert.equal(killShot.room?.roundRedeploying, true);
+
+  // Advance DUEL_ROUND_REDEPLOY_DELAY_SEC so BOTH duelists redeploy randomly on opposite sides!
+  const updates = store.tick(DUEL_ROUND_REDEPLOY_DELAY_SEC + 0.05);
+  assert.equal(updates[0].respawned.length, 2);
+  const s0 = updates[0].respawned[0].spawn;
+  const s1 = updates[0].respawned[1].spawn;
+  const sepDist = Math.hypot(s0.x - s1.x, s0.z - s1.z);
+  assert.ok(sepDist >= 80, `Opposite spawns must be well-separated (got ${sepDist}m)`);
+  const oppositeSides =
+    (s0.x !== 0 && Math.sign(s0.x) === -Math.sign(s1.x)) ||
+    (s0.z !== 0 && Math.sign(s0.z) === -Math.sign(s1.z));
+  assert.equal(oppositeSides, true, 'Duelists must redeploy on opposite sides of the arena');
+  assert.equal(OPPOSITE_SPAWN_PAIRS.length >= 4, true);
+
+  // Put both back into mid-arena LOS right after redeploy -> 0.5s shield blocks immediate shot
+  store.updatePlayerState('p1', {
+    pos: { x: 0, y: 10, z: 20 },
+    vel: { x: 0, y: 0, z: 0 },
+    yaw: 0,
+    pitch: 0,
+    scoped: true,
+    grappleActive: false,
+    grapplePoint: null,
+  });
+  store.updatePlayerState('p2', {
+    pos: { x: 0, y: 10, z: 0 },
+    vel: { x: 0, y: 0, z: 0 },
+    yaw: Math.PI,
+    pitch: 0,
+    scoped: false,
+    grappleActive: false,
+    grapplePoint: null,
+  });
+  store.tick(0.05);
+  const shieldedShot = store.handleShot('p1', origin, aimDir, false, false);
+  assert.ok(shieldedShot !== null && shieldedShot.shieldBlocked === true);
+  assert.equal(shieldedShot.damage, 0);
+
+  // Expire bolt + shield and chain remaining 14 kills -> match ends at 15 kills!
+  store.tick(DUEL_RESPAWN_SHIELD_SEC + 0.8);
+  let lastShot = killShot;
+  for (let k = 2; k <= DUEL_KILL_LIMIT; k++) {
+    store.updatePlayerState('p1', {
+      pos: { x: 0, y: 10, z: 20 },
+      vel: { x: 0, y: 0, z: 0 },
+      yaw: 0,
+      pitch: 0,
+      scoped: true,
+      grappleActive: false,
+      grapplePoint: null,
+    });
+    store.updatePlayerState('p2', {
+      pos: { x: 0, y: 10, z: 0 },
+      vel: { x: 0, y: 0, z: 0 },
+      yaw: Math.PI,
+      pitch: 0,
+      scoped: false,
+      grappleActive: false,
+      grapplePoint: null,
+    });
+    lastShot = store.handleShot('p1', origin, aimDir, false, false)!;
+    assert.equal(lastShot.killed, true);
+    if (k < DUEL_KILL_LIMIT) {
+      store.tick(DUEL_ROUND_REDEPLOY_DELAY_SEC + 0.05); // dual opposite redeploy
+      store.tick(DUEL_RESPAWN_SHIELD_SEC + 0.15); // expire 0.5s shield (resetPlayerForMatch cleared boltTimer)
+    }
+  }
+  assert.equal(lastShot.matchEnded, true);
+  assert.equal(lastShot.room?.status, 'ended');
+  assert.equal(lastShot.room?.winnerId, 'p1');
+  assert.equal(lastShot.room?.winReason, 'kills');
+
+  // Test 5-minute timer expiration on a fresh rematch
+  store.rematch('p1');
+  store.setReady('p1', true);
+  store.setReady('p2', true);
+  store.startMatch('p1');
+  const timerUpdates = store.tick(DUEL_DURATION_SEC + 0.1);
+  assert.equal(timerUpdates[0].matchEnded, true);
+  assert.equal(timerUpdates[0].room.status, 'ended');
+  assert.equal(timerUpdates[0].room.winReason, 'timer');
+  assert.equal(timerUpdates[0].room.winnerId, null); // 0-0 draw
+  assert.equal(DUEL_SPAWNS.length, 2);
+});
+
+test('lobby gamemodes support 1v1 DUELS, TEAM DEATHMATCH (no friendly fire, FT25), and FFA BATTLEGROUND (8-player FT15)', () => {
+  assert.equal(ROOM_MODE_INFO['1v1'].label, '1v1 DUELS');
+  assert.equal(ROOM_MODE_INFO.tdm.label, 'TEAM DEATHMATCH');
+  assert.equal(ROOM_MODE_INFO.ffa.label, 'FFA BATTLEGROUND');
+
+  const store = new MultiplayerRoomStore();
+  const created = store.createRoom('p1', 'HostOne');
+  store.joinRoom(created.room.code, 'p2', 'Two');
+  store.joinRoom(created.room.code, 'p3', 'Three');
+  store.joinRoom(created.room.code, 'p4', 'Four');
+
+  // Only host can change gamemode
+  const nonHostSwitch = store.setMode('p2', 'tdm');
+  assert.equal(nonHostSwitch.ok, false);
+
+  // Switch to TEAM DEATHMATCH
+  const tdmSwitch = store.setMode('p1', 'tdm');
+  assert.equal(tdmSwitch.ok, true);
+  if (tdmSwitch.ok) {
+    assert.equal(tdmSwitch.room.mode, 'tdm');
+    assert.equal(tdmSwitch.room.killLimit, TDM_KILL_LIMIT);
+    assert.equal(tdmSwitch.room.players.every((p) => p.role === 'duelist'), true);
+    assert.equal(
+      tdmSwitch.room.players.filter((p) => p.team === 'blue').length,
+      2
+    );
+    assert.equal(
+      tdmSwitch.room.players.filter((p) => p.team === 'red').length,
+      2
+    );
+  }
+
+  // Test Switch Team works in TDM lobby and balances teams
+  store.switchTeam('p2', 'blue');
+  let snap = store.getRoomSnapshot(created.room.code)!;
+  assert.equal(snap.players.find((p) => p.id === 'p2')?.team, 'blue');
+  store.switchTeam('p2', 'red');
+  snap = store.getRoomSnapshot(created.room.code)!;
+  const p1Team = snap.players.find((p) => p.id === 'p1')?.team;
+  const p2Team = snap.players.find((p) => p.id === 'p2')?.team;
+  const p3Team = snap.players.find((p) => p.id === 'p3')?.team;
+  assert.equal(p1Team, 'blue');
+  assert.equal(p2Team, 'red');
+  assert.equal(p3Team, 'blue');
+
+  for (const id of ['p1', 'p2', 'p3', 'p4']) store.setReady(id, true);
+  assert.equal(store.startMatch('p1').ok, true);
+  store.tick(DUEL_RESPAWN_SHIELD_SEC + 0.1);
+
+  // Friendly fire check: p1 (blue) shoots right through p3 (blue teammate) -> does NOT hit teammate
+  store.updatePlayerState('p1', {
+    pos: { x: 0, y: 10, z: 20 },
+    vel: { x: 0, y: 0, z: 0 },
+    yaw: 0,
+    pitch: 0,
+    scoped: true,
+    grappleActive: false,
+    grapplePoint: null,
+  });
+  store.updatePlayerState('p3', {
+    pos: { x: 0, y: 10, z: 10 },
+    vel: { x: 0, y: 0, z: 0 },
+    yaw: 0,
+    pitch: 0,
+    scoped: false,
+    grappleActive: false,
+    grapplePoint: null,
+  });
+  store.updatePlayerState('p2', {
+    pos: { x: 0, y: 10, z: 0 },
+    vel: { x: 0, y: 0, z: 0 },
+    yaw: Math.PI,
+    pitch: 0,
+    scoped: false,
+    grappleActive: false,
+    grapplePoint: null,
+  });
+
+  const origin = { x: 0, y: 11.75, z: 20 };
+  const aimDir = getLookDirection(0, Math.atan2(1.62 - 1.75, 20));
+  const tdmShot = store.handleShot('p1', origin, aimDir, false, false)!;
+  assert.equal(tdmShot.fired, true);
+  assert.equal(tdmShot.hitPlayerId, 'p2', 'TDM shot ignores blue teammate and hits red enemy');
+  assert.equal(tdmShot.killed, true);
+  assert.equal(tdmShot.room?.blueScore, 1);
+  assert.equal(tdmShot.room?.redScore, 0);
+
+  // End TDM match via timer -> Blue wins 1-0, then rematch back to lobby and switch to FFA BATTLEGROUND
+  const tdmEnd = store.tick(DUEL_DURATION_SEC + 0.1);
+  assert.equal(tdmEnd[0].matchEnded, true);
+  assert.equal(tdmEnd[0].room.winnerTeam, 'blue');
+  assert.equal(tdmEnd[0].room.winReason, 'timer');
+  const rematchRes = store.rematch('p1');
+  assert.equal(rematchRes.ok, true);
+  const ffaSwitch = store.setMode('p1', 'ffa');
+  assert.equal(ffaSwitch.ok, true);
+  if (ffaSwitch.ok) {
+    assert.equal(ffaSwitch.room.mode, 'ffa');
+    assert.equal(ffaSwitch.room.killLimit, FFA_KILL_LIMIT);
+    assert.equal(ffaSwitch.room.players.every((p) => p.team === null && p.role === 'duelist'), true);
+  }
+  for (const id of ['p1', 'p2', 'p3', 'p4']) store.setReady(id, true);
+  assert.equal(store.startMatch('p1').ok, true);
+  store.tick(DUEL_RESPAWN_SHIELD_SEC + 0.1);
+
+  // In FFA, p1 can eliminate p3 (everyone is an enemy!)
+  store.updatePlayerState('p1', {
+    pos: { x: 0, y: 10, z: 20 },
+    vel: { x: 0, y: 0, z: 0 },
+    yaw: 0,
+    pitch: 0,
+    scoped: true,
+    grappleActive: false,
+    grapplePoint: null,
+  });
+  store.updatePlayerState('p3', {
+    pos: { x: 0, y: 10, z: 0 },
+    vel: { x: 0, y: 0, z: 0 },
+    yaw: Math.PI,
+    pitch: 0,
+    scoped: false,
+    grappleActive: false,
+    grapplePoint: null,
+  });
+  const ffaShot = store.handleShot('p1', origin, aimDir, false, false)!;
+  assert.equal(ffaShot.hitPlayerId, 'p3');
+  assert.equal(ffaShot.killed, true);
+  assert.equal(ffaShot.room?.players.find((p) => p.id === 'p1')?.kills, 1);
+
+  // Respawn in FFA uses DUEL_RESPAWN_DELAY_SEC
+  const ffaRespawn = store.tick(DUEL_RESPAWN_DELAY_SEC + 0.1);
+  assert.equal(ffaRespawn[0].respawned.length, 1);
+  assert.equal(ffaRespawn[0].respawned[0].playerId, 'p3');
+});
+
+test('added pillar and tower rectangular prisms do not block any spawns and 6 map color presets are defined', () => {
+  const newStructures = ARENA_BOXES.filter(
+    (b) =>
+      b.id.startsWith('pillar-') ||
+      b.id.startsWith('tower-outer-') ||
+      b.id.startsWith('tower-flank-')
+  );
+  assert.equal(newStructures.length, 20);
+  for (const box of newStructures) {
+    assert.ok(box.maxX > box.minX && box.maxY > box.minY && box.maxZ > box.minZ);
+    assert.equal(box.grappleable, true);
+  }
+
+  const allSpawns = [
+    PLAYER_SPAWN,
+    ...DUEL_SPAWNS,
+    ...OPPOSITE_SPAWN_PAIRS.flat(),
+    ...TDM_BLUE_SPAWNS,
+    ...TDM_RED_SPAWNS,
+    ...FFA_SPAWNS,
+    ...BOT_SPAWNS.map((b) => ({ x: b.x, y: b.y, z: b.z })),
+  ];
+  for (const sp of allSpawns) {
+    for (const box of newStructures) {
+      const overlaps =
+        sp.x > box.minX - 0.8 &&
+        sp.x < box.maxX + 0.8 &&
+        sp.z > box.minZ - 0.8 &&
+        sp.z < box.maxZ + 0.8 &&
+        sp.y < box.maxY;
+      assert.equal(
+        overlaps,
+        false,
+        `Spawn (${sp.x}, ${sp.y}, ${sp.z}) should not intersect prism ${box.id}`
+      );
+    }
+  }
+
+  assert.equal(MAP_COLOR_SCHEMES.length, 6);
+  assert.deepEqual(
+    MAP_COLOR_SCHEMES.map((m) => m.id),
+    ['white', 'black', 'grey', 'dark-blue', 'green', 'orange']
+  );
+  assert.equal(getMapColorScheme('dark-blue').hexLabel, '#00072D');
+  assert.equal(getMapColorScheme('green').hexLabel, '#228B22');
+  assert.equal(getMapColorScheme('orange').hexLabel, '#CC7711');
+});
+
+test('inspect SFX trims the last 0.3s of buffer duration cleanly', () => {
+  assert.equal(INSPECT_SFX_TRIM_END_SEC, 0.3);
+  assert.ok(Math.abs(computeInspectPlayDuration(2.4) - 2.1) < 1e-9);
+  assert.ok(Math.abs(computeInspectPlayDuration(4.2) - 3.9) < 1e-9);
+  assert.equal(computeInspectPlayDuration(0.25), 0);
+  assert.equal(computeInspectPlayDuration(0), 0);
+  assert.equal(computeInspectPlayDuration(-1), 0);
+});
+
+test('FPS and Ping helpers compute accurate values and handle edge inputs', () => {
+  assert.equal(computeFpsValue(60, 1.0), 60);
+  assert.equal(computeFpsValue(24, 0.4), 60);
+  assert.equal(computeFpsValue(144, 1.0), 144);
+  assert.equal(computeFpsValue(0, 1.0), 0);
+  assert.equal(computeFpsValue(10, 0), 0);
+
+  assert.equal(computePingMs(100, 142, null), 42);
+  assert.equal(computePingMs(100, 100.2, null), 1);
+  assert.equal(computePingMs(200, 260, 40), 52); // 40 * 0.4 + 60 * 0.6
+  assert.equal(computePingMs(200, 150, 40), 40); // negative delta ignored
+});
+
+test('public room browser, host visibility toggle, and invite link helpers work cleanly', () => {
+  const url = buildInviteUrl('https://skyhook.example.com/', 'ab23cd');
+  assert.equal(url, 'https://skyhook.example.com/?room=AB23CD');
+  assert.equal(extractInviteRoomCode('?room=ab23cd'), 'AB23CD');
+  assert.equal(extractInviteRoomCode('?foo=1&room=XY99'), null);
+  assert.equal(extractInviteRoomCode(''), null);
+
+  const store = new MultiplayerRoomStore();
+  const pubRoom = store.createRoom('h1', 'HostPub', 'cobalt-sky', 'public');
+  const privRoom = store.createRoom('h2', 'HostPriv', 'solar-amber', 'private');
+  assert.equal(pubRoom.room.visibility, 'public');
+  assert.equal(privRoom.room.visibility, 'private');
+
+  // Public browser lists only public rooms
+  let list = store.listPublicRooms();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].code, pubRoom.room.code);
+  assert.equal(list[0].hostName, 'HostPub');
+
+  // Non-host cannot toggle visibility
+  store.joinRoom(pubRoom.room.code, 'guest1', 'Guest');
+  const nonHostToggle = store.setVisibility('guest1', 'private');
+  assert.equal(nonHostToggle.ok, false);
+
+  // Host toggles room to private -> vanishes from public browser; toggles back to public -> reappears
+  const hideRes = store.setVisibility('h1', 'private');
+  assert.equal(hideRes.ok, true);
+  assert.equal(store.listPublicRooms().length, 0);
+
+  const showRes = store.setVisibility('h1', 'public');
+  assert.equal(showRes.ok, true);
+  assert.equal(store.listPublicRooms().length, 1);
+
+  // Flip private room to public with 1 player -> 2-player room sorts ahead of 1-player room
+  store.setVisibility('h2', 'public');
+  list = store.listPublicRooms();
+  assert.equal(list.length, 2);
+  assert.equal(list[0].code, pubRoom.room.code);
+  assert.equal(list[0].playerCount, 2);
+  assert.equal(list[1].code, privRoom.room.code);
+  assert.equal(list[1].playerCount, 1);
+});
+
+
+

@@ -28,6 +28,17 @@ export const PENDING_USER_SFX_SLOTS = [
 ] as const;
 
 export const LANDING_SFX_START_OFFSET_SEC = 0.145;
+export const INSPECT_SFX_TRIM_END_SEC = 0.3;
+
+export function computeInspectPlayDuration(
+  bufferDurationSec: number,
+  trimEndSec = INSPECT_SFX_TRIM_END_SEC
+): number {
+  if (!Number.isFinite(bufferDurationSec) || bufferDurationSec <= 0) {
+    return 0;
+  }
+  return Math.max(0, bufferDurationSec - Math.max(0, trimEndSec));
+}
 
 type CustomSfxKey = keyof typeof CUSTOM_SFX_URLS;
 
@@ -99,15 +110,23 @@ export class SoundEngine {
     key: CustomSfxKey,
     volume: number,
     playbackRate = 1,
-    offsetSec = 0
+    offsetSec = 0,
+    maxDurationSec?: number
   ): AudioBufferSourceNode | null {
     const buffer = this.decodedBuffers[key];
     if (!buffer) return null;
+    const startOffset =
+      offsetSec > 0 && offsetSec < buffer.duration - 0.02 ? offsetSec : 0;
+    const availableSec = Math.max(0, buffer.duration - startOffset);
+    const playDuration =
+      maxDurationSec !== undefined
+        ? Math.min(availableSec, Math.max(0, maxDurationSec))
+        : availableSec;
+    if (playDuration <= 0.01) return null;
+
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     src.playbackRate.value = playbackRate;
-    const startOffset =
-      offsetSec > 0 && offsetSec < buffer.duration - 0.02 ? offsetSec : 0;
     const gain = ctx.createGain();
     const now = ctx.currentTime;
     if (startOffset > 0) {
@@ -116,8 +135,21 @@ export class SoundEngine {
     } else {
       gain.gain.setValueAtTime(volume, now);
     }
+
+    if (maxDurationSec !== undefined) {
+      const realDuration = playDuration / Math.max(0.01, playbackRate);
+      const fadeOutSec = Math.min(0.018, realDuration * 0.25);
+      const fadeStart = now + Math.max(0, realDuration - fadeOutSec);
+      gain.gain.setValueAtTime(volume, fadeStart);
+      gain.gain.linearRampToValueAtTime(0.0001, now + realDuration);
+    }
+
     src.connect(gain).connect(out);
-    src.start(now, startOffset);
+    if (maxDurationSec !== undefined) {
+      src.start(now, startOffset, playDuration);
+    } else {
+      src.start(now, startOffset);
+    }
     return src;
   }
 
@@ -280,7 +312,19 @@ export class SoundEngine {
     this.stopInspect();
     const ch = this.ensureChannel('sniper');
     if (!ch) return;
-    const src = this.playDecodedBuffer(ch.ctx, ch.out, 'inspect', 0.85, 1.0);
+    const buffer = this.decodedBuffers.inspect;
+    if (!buffer) return;
+    const playDuration = computeInspectPlayDuration(buffer.duration);
+    if (playDuration <= 0.01) return;
+    const src = this.playDecodedBuffer(
+      ch.ctx,
+      ch.out,
+      'inspect',
+      0.85,
+      1.0,
+      0,
+      playDuration
+    );
     if (src) {
       this.activeInspectSource = src;
       src.onended = () => {

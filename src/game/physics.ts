@@ -3,8 +3,8 @@ import {
   PLAYER_EYE_HEIGHT,
   PLAYER_HEIGHT,
   PLAYER_RADIUS,
-} from './arenaData';
-import {
+} from './arenaData.ts';
+import type {
   ArenaBox,
   ArenaRamp,
   GrapplePoint,
@@ -12,7 +12,7 @@ import {
   PlayerState,
   RayHit,
   Vec3,
-} from './types';
+} from './types.ts';
 
 export const GRAVITY = 28.0;
 export const JUMP_VELOCITY = 13.8;

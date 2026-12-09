@@ -11,13 +11,34 @@ import {
   BOT_HEAD_CENTER_Y,
   BOT_HEAD_RADIUS,
 } from './combat';
-import { ArenaBox, ArenaRamp, BotArchetype, SniperColorScheme, ZoneStyle } from './types';
+import {
+  ArenaBox,
+  ArenaRamp,
+  BotArchetype,
+  MAP_COLOR_SCHEMES,
+  MapColorScheme,
+  SniperColorScheme,
+  ZoneStyle,
+} from './types';
 
 export interface SniperMaterialRefs {
   body: THREE.MeshStandardMaterial;
   metal: THREE.MeshStandardMaterial;
   accent: THREE.MeshStandardMaterial;
   lens: THREE.MeshStandardMaterial;
+}
+
+export interface MapThemeRefs {
+  gridCanvas: HTMLCanvasElement;
+  gridTexture: THREE.CanvasTexture;
+  zoneMaterials: Record<ZoneStyle, THREE.MeshStandardMaterial>;
+  outerGroundMat: THREE.MeshStandardMaterial;
+  canopyPadMat: THREE.MeshStandardMaterial;
+  southInlayMat: THREE.MeshStandardMaterial;
+  northInlayMat: THREE.MeshStandardMaterial;
+  plinthMat: THREE.MeshStandardMaterial;
+  skylineMonolithMat: THREE.MeshStandardMaterial;
+  skylineRidgeMat: THREE.MeshStandardMaterial;
 }
 
 export interface ArenaVisualRefs {
@@ -27,6 +48,7 @@ export interface ArenaVisualRefs {
   sniperBolt: THREE.Object3D;
   sniperMag: THREE.Object3D;
   sniperMaterials: SniperMaterialRefs;
+  mapThemeRefs: MapThemeRefs;
   grappleLine: THREE.Mesh;
   grappleTip: THREE.Mesh;
 }
@@ -41,6 +63,25 @@ export interface BotVisualRig {
   baseColor: THREE.Color;
 }
 
+export interface RemotePlayerRig {
+  group: THREE.Group;
+  upperBody: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
+  bodyParts: THREE.Mesh[];
+  accentParts: THREE.Mesh[];
+  outlineParts: THREE.Mesh[];
+  outlineMat: THREE.MeshBasicMaterial;
+  markerMesh: THREE.Mesh;
+  visorMesh: THREE.Mesh;
+  scopeGlint: THREE.Mesh;
+  shieldAura: THREE.Mesh;
+  shadowDisc: THREE.Mesh;
+  hitboxGroup: THREE.Group;
+  grappleLine: THREE.Mesh;
+  grappleTip: THREE.Mesh;
+}
+
 const MODULAR_TILE_SIZE = 3.0;
 
 const STYLE_COLORS: Record<ZoneStyle, { main: number; trim: number; roughness: number; metalness: number }> = {
@@ -53,48 +94,58 @@ const STYLE_COLORS: Record<ZoneStyle, { main: number; trim: number; roughness: n
   accent: { main: 0xdbe2ec, trim: 0x06b6d4, roughness: 0.52, metalness: 0.26 },
 };
 
-function createModularGridTexture(): THREE.CanvasTexture {
+function drawModularGridTexture(
+  canvas: HTMLCanvasElement,
+  scheme: MapColorScheme
+): void {
+  const size = canvas.width;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  ctx.fillStyle = scheme.tileBaseCss;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle recessed unit border line
+  ctx.strokeStyle = scheme.tileGridCss;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(1.5, 1.5, size - 3, size - 3);
+
+  // Crisp subtle inner edge highlight
+  ctx.strokeStyle = scheme.tileHighlightCss;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(3.5, 3.5, size - 7, size - 7);
+
+  // Iconic tiny corner registration crosshairs (+) matching blockout tiles
+  ctx.fillStyle = scheme.tileCrosshairCss;
+  const arm = 10;
+  const thick = 3;
+  ctx.fillRect(0, 0, arm, thick);
+  ctx.fillRect(0, 0, thick, arm);
+  ctx.fillRect(size - arm, 0, arm, thick);
+  ctx.fillRect(size - thick, 0, thick, arm);
+  ctx.fillRect(0, size - thick, arm, thick);
+  ctx.fillRect(0, size - arm, thick, arm);
+  ctx.fillRect(size - arm, size - thick, arm, thick);
+  ctx.fillRect(size - thick, size - arm, thick, arm);
+}
+
+function createModularGridTexture(scheme: MapColorScheme): {
+  canvas: HTMLCanvasElement;
+  texture: THREE.CanvasTexture;
+} {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    // Crisp light-grey matte base matching architectural greybox blockout
-    ctx.fillStyle = '#f2f5f9';
-    ctx.fillRect(0, 0, size, size);
+  drawModularGridTexture(canvas, scheme);
 
-    // Subtle recessed unit border line
-    ctx.strokeStyle = 'rgba(100, 116, 139, 0.26)';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(1.5, 1.5, size - 3, size - 3);
-
-    // Crisp subtle inner edge highlight
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(3.5, 3.5, size - 7, size - 7);
-
-    // Iconic tiny corner registration crosshairs (+) matching blockout tiles
-    ctx.fillStyle = 'rgba(71, 85, 105, 0.45)';
-    const arm = 10;
-    const thick = 3;
-    // Top-left & wrapping corners
-    ctx.fillRect(0, 0, arm, thick);
-    ctx.fillRect(0, 0, thick, arm);
-    ctx.fillRect(size - arm, 0, arm, thick);
-    ctx.fillRect(size - thick, 0, thick, arm);
-    ctx.fillRect(0, size - thick, arm, thick);
-    ctx.fillRect(0, size - arm, thick, arm);
-    ctx.fillRect(size - arm, size - thick, arm, thick);
-    ctx.fillRect(size - thick, size - arm, thick, arm);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
-  tex.needsUpdate = true;
-  return tex;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return { canvas, texture };
 }
 
 function scaleBoxUVs(geometry: THREE.BoxGeometry, w: number, h: number, d: number): void {
@@ -121,9 +172,12 @@ function scaleBoxUVs(geometry: THREE.BoxGeometry, w: number, h: number, d: numbe
 
 export function buildArenaEnvironment(
   scene: THREE.Scene,
-  isSoftwareGl: boolean
+  isSoftwareGl: boolean,
+  initialMapScheme: MapColorScheme = MAP_COLOR_SCHEMES[0]
 ): ArenaVisualRefs {
-  const modularGridTex = createModularGridTexture();
+  const { canvas: gridCanvas, texture: modularGridTex } =
+    createModularGridTexture(initialMapScheme);
+
   const mats = new Map<string, THREE.MeshStandardMaterial>();
   const getMat = (
     color: number,
@@ -149,8 +203,39 @@ export function buildArenaEnvironment(
     return mat;
   };
 
+  // Dedicated per-zone textured materials so runtime map color switching updates all blocks/ramps cleanly
+  const zoneStyles: ZoneStyle[] = [
+    'floor',
+    'neutral',
+    'south',
+    'north',
+    'catwalk',
+    'tower',
+    'accent',
+  ];
+  const zoneMaterials = {} as Record<ZoneStyle, THREE.MeshStandardMaterial>;
+  for (const style of zoneStyles) {
+    const cfg = STYLE_COLORS[style];
+    zoneMaterials[style] = new THREE.MeshStandardMaterial({
+      color: initialMapScheme.styleMainColors[style],
+      roughness: cfg.roughness,
+      metalness: cfg.metalness,
+      map: modularGridTex,
+    });
+  }
+
+  const plinthMat = new THREE.MeshStandardMaterial({
+    color: initialMapScheme.plinth,
+    roughness: 0.72,
+    metalness: 0.18,
+  });
+
   // Extended surrounding ground plane so horizon stays anchored
-  const outerGroundMat = getMat(0xc5cedb, 0.9, 0.04);
+  const outerGroundMat = new THREE.MeshStandardMaterial({
+    color: initialMapScheme.outerGround,
+    roughness: 0.9,
+    metalness: 0.04,
+  });
   const outerGround = new THREE.Mesh(
     new THREE.PlaneGeometry(760, 760),
     outerGroundMat
@@ -160,46 +245,68 @@ export function buildArenaEnvironment(
   outerGround.receiveShadow = !isSoftwareGl;
   scene.add(outerGround);
 
-  // Shaded dark-grey architectural pad directly beneath the Central 4-Pillar Canopy
+  // Shaded architectural pad directly beneath the Central 4-Pillar Canopy
+  const canopyPadMat = new THREE.MeshStandardMaterial({
+    color: initialMapScheme.canopyPad,
+    roughness: 0.82,
+    metalness: 0.06,
+    map: modularGridTex,
+  });
   const canopyPadGeo = new THREE.BoxGeometry(20.4, 0.04, 20.4);
   scaleBoxUVs(canopyPadGeo, 20.4, 0.04, 20.4);
-  const canopyPad = new THREE.Mesh(
-    canopyPadGeo,
-    getMat(0xbac4d3, 0.82, 0.06, 0, 0, true)
-  );
+  const canopyPad = new THREE.Mesh(canopyPadGeo, canopyPadMat);
   canopyPad.position.set(0, 0.02, 0);
   canopyPad.receiveShadow = !isSoftwareGl;
   scene.add(canopyPad);
 
   // Subtle architectural zone inlays for South & North approaches
+  const southInlayMat = new THREE.MeshStandardMaterial({
+    color: initialMapScheme.southInlay,
+    roughness: 0.78,
+    metalness: 0.06,
+    map: modularGridTex,
+  });
   const southInlayGeo = new THREE.BoxGeometry(44, 0.04, 34);
   scaleBoxUVs(southInlayGeo, 44, 0.04, 34);
-  const southZoneInlay = new THREE.Mesh(
-    southInlayGeo,
-    getMat(0xe2dbd2, 0.78, 0.06, 0, 0, true)
-  );
+  const southZoneInlay = new THREE.Mesh(southInlayGeo, southInlayMat);
   southZoneInlay.position.set(0, 0.02, 49);
   southZoneInlay.receiveShadow = !isSoftwareGl;
   scene.add(southZoneInlay);
 
+  const northInlayMat = new THREE.MeshStandardMaterial({
+    color: initialMapScheme.northInlay,
+    roughness: 0.78,
+    metalness: 0.06,
+    map: modularGridTex,
+  });
   const northInlayGeo = new THREE.BoxGeometry(44, 0.04, 34);
   scaleBoxUVs(northInlayGeo, 44, 0.04, 34);
-  const northZoneInlay = new THREE.Mesh(
-    northInlayGeo,
-    getMat(0xd5dfec, 0.78, 0.06, 0, 0, true)
-  );
+  const northZoneInlay = new THREE.Mesh(northInlayGeo, northInlayMat);
   northZoneInlay.position.set(0, 0.02, -49);
   northZoneInlay.receiveShadow = !isSoftwareGl;
   scene.add(northZoneInlay);
 
   // Build every ArenaBox with modular world-scaled grid UVs + clean architectural trim caps
   for (const box of ARENA_BOXES) {
-    buildArchitecturalBox(scene, box, getMat, isSoftwareGl);
+    buildArchitecturalBox(
+      scene,
+      box,
+      zoneMaterials[box.style],
+      plinthMat,
+      getMat,
+      isSoftwareGl
+    );
   }
 
   // Build angled ramps with clean side stringers
   for (const ramp of ARENA_RAMPS) {
-    buildArchitecturalRamp(scene, ramp, getMat, isSoftwareGl);
+    buildArchitecturalRamp(
+      scene,
+      ramp,
+      zoneMaterials[ramp.style],
+      getMat,
+      isSoftwareGl
+    );
   }
 
   // Build High-Altitude Grapple Sky Rings (3-part composite suspended beacons)
@@ -248,7 +355,10 @@ export function buildArenaEnvironment(
   }
 
   // Surrounding distant architectural skyline monoliths & terraced horizon cliffs (never an empty void)
-  buildSurroundingSkyline(scene, getMat);
+  const { skylineMonolithMat, skylineRidgeMat } = buildSurroundingSkyline(
+    scene,
+    initialMapScheme
+  );
 
   // Build First-Person Sniper Rifle Viewmodel
   const { viewmodel, muzzleFlash, bolt, mag, sniperMaterials } = buildSniperViewmodel();
@@ -287,6 +397,18 @@ export function buildArenaEnvironment(
     sniperBolt: bolt,
     sniperMag: mag,
     sniperMaterials,
+    mapThemeRefs: {
+      gridCanvas,
+      gridTexture: modularGridTex,
+      zoneMaterials,
+      outerGroundMat,
+      canopyPadMat,
+      southInlayMat,
+      northInlayMat,
+      plinthMat,
+      skylineMonolithMat,
+      skylineRidgeMat,
+    },
     grappleLine,
     grappleTip,
   };
@@ -304,9 +426,44 @@ export function applySniperColorScheme(
   refs.sniperMaterials.lens.emissive.setHex(scheme.accent);
 }
 
+export function applyMapColorScheme(
+  scene: THREE.Scene,
+  refs: ArenaVisualRefs,
+  scheme: MapColorScheme
+): void {
+  const { mapThemeRefs } = refs;
+  drawModularGridTexture(mapThemeRefs.gridCanvas, scheme);
+  mapThemeRefs.gridTexture.needsUpdate = true;
+
+  (Object.keys(mapThemeRefs.zoneMaterials) as ZoneStyle[]).forEach((style) => {
+    mapThemeRefs.zoneMaterials[style].color.setHex(
+      scheme.styleMainColors[style]
+    );
+  });
+
+  mapThemeRefs.outerGroundMat.color.setHex(scheme.outerGround);
+  mapThemeRefs.canopyPadMat.color.setHex(scheme.canopyPad);
+  mapThemeRefs.southInlayMat.color.setHex(scheme.southInlay);
+  mapThemeRefs.northInlayMat.color.setHex(scheme.northInlay);
+  mapThemeRefs.plinthMat.color.setHex(scheme.plinth);
+  mapThemeRefs.skylineMonolithMat.color.setHex(scheme.skylineMonolith);
+  mapThemeRefs.skylineRidgeMat.color.setHex(scheme.skylineRidge);
+
+  if (scene.background instanceof THREE.Color) {
+    scene.background.setHex(scheme.sky);
+  } else {
+    scene.background = new THREE.Color(scheme.sky);
+  }
+  if (scene.fog instanceof THREE.Fog) {
+    scene.fog.color.setHex(scheme.fog);
+  }
+}
+
 function buildArchitecturalBox(
   scene: THREE.Scene,
   box: ArenaBox,
+  mainMat: THREE.MeshStandardMaterial,
+  plinthMat: THREE.MeshStandardMaterial,
   getMat: (
     c: number,
     r: number,
@@ -327,10 +484,7 @@ function buildArchitecturalBox(
 
   const mainGeo = new THREE.BoxGeometry(w, h, d);
   scaleBoxUVs(mainGeo, w, h, d);
-  const mainMesh = new THREE.Mesh(
-    mainGeo,
-    getMat(palette.main, palette.roughness, palette.metalness, 0, 0, true)
-  );
+  const mainMesh = new THREE.Mesh(mainGeo, mainMat);
   mainMesh.position.set(cx, cy, cz);
   mainMesh.castShadow = !isSoftwareGl && box.id !== 'floor-main';
   mainMesh.receiveShadow = !isSoftwareGl;
@@ -355,7 +509,7 @@ function buildArchitecturalBox(
     if (box.minY === 0 && h > 2.5) {
       const plinth = new THREE.Mesh(
         new THREE.BoxGeometry(w + 0.32, 0.36, d + 0.32),
-        getMat(0x64748b, 0.72, 0.18)
+        plinthMat
       );
       plinth.position.set(cx, 0.18, cz);
       plinth.receiveShadow = !isSoftwareGl;
@@ -404,6 +558,7 @@ function scaleRampUVs(
 function buildArchitecturalRamp(
   scene: THREE.Scene,
   ramp: ArenaRamp,
+  mainMat: THREE.MeshStandardMaterial,
   getMat: (
     c: number,
     r: number,
@@ -437,10 +592,7 @@ function buildArchitecturalRamp(
   scaleRampUVs(extrudeGeo, run, rise, span);
   extrudeGeo.translate(-run / 2, 0, -span / 2);
 
-  const mesh = new THREE.Mesh(
-    extrudeGeo,
-    getMat(palette.main, palette.roughness, palette.metalness, 0, 0, true)
-  );
+  const mesh = new THREE.Mesh(extrudeGeo, mainMat);
   const cx = (ramp.minX + ramp.maxX) * 0.5;
   const cz = (ramp.minZ + ramp.maxZ) * 0.5;
   mesh.position.set(cx, ramp.lowY, cz);
@@ -487,16 +639,27 @@ function buildArchitecturalRamp(
 
 function buildSurroundingSkyline(
   scene: THREE.Scene,
-  getMat: (c: number, r: number, m: number, e?: number, ei?: number) => THREE.MeshStandardMaterial
-): void {
-  const monolithMat = getMat(0x9aa8bc, 0.82, 0.08);
-  const ridgeMat = getMat(0xb0bccd, 0.88, 0.04);
+  initialMapScheme: MapColorScheme
+): {
+  skylineMonolithMat: THREE.MeshStandardMaterial;
+  skylineRidgeMat: THREE.MeshStandardMaterial;
+} {
+  const skylineMonolithMat = new THREE.MeshStandardMaterial({
+    color: initialMapScheme.skylineMonolith,
+    roughness: 0.82,
+    metalness: 0.08,
+  });
+  const skylineRidgeMat = new THREE.MeshStandardMaterial({
+    color: initialMapScheme.skylineRidge,
+    roughness: 0.88,
+    metalness: 0.04,
+  });
 
   const ringCount = 24;
   const dummy = new THREE.Object3D();
   const monolithInst = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 1, 1),
-    monolithMat,
+    skylineMonolithMat,
     ringCount
   );
 
@@ -518,7 +681,7 @@ function buildSurroundingSkyline(
   // Outer terraced plateau ring
   const plateauInst = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 1, 1),
-    ridgeMat,
+    skylineRidgeMat,
     12
   );
   for (let i = 0; i < 12; i++) {
@@ -533,6 +696,8 @@ function buildSurroundingSkyline(
   }
   plateauInst.computeBoundingSphere();
   scene.add(plateauInst);
+
+  return { skylineMonolithMat, skylineRidgeMat };
 }
 
 function buildSniperViewmodel(): {
@@ -947,3 +1112,506 @@ export function createBotRig(
     baseColor: new THREE.Color(palette.armor),
   };
 }
+
+export function createRemotePlayerRig(
+  isSoftwareGl: boolean,
+  scheme?: SniperColorScheme,
+  isEnemy = true
+): RemotePlayerRig {
+  const group = new THREE.Group();
+  const upperBody = new THREE.Group();
+  const leftLeg = new THREE.Group();
+  const rightLeg = new THREE.Group();
+  const bodyParts: THREE.Mesh[] = [];
+  const accentParts: THREE.Mesh[] = [];
+  const outlineParts: THREE.Mesh[] = [];
+
+  // High-contrast enemy vs ally palette so rivals stand out sharply against the pale courtyard
+  const armorHex = isEnemy ? 0x1a1625 : 0x162436;
+  const trimHex = isEnemy ? 0xff2846 : 0x38bdf8;
+  const visorHex = isEnemy ? 0xff758f : 0x7dd3fc;
+  const rifleHex = scheme ? scheme.accent : trimHex;
+  const rifleBodyHex = scheme ? scheme.body : 0x1e293b;
+
+  const armorMat = new THREE.MeshStandardMaterial({
+    color: armorHex,
+    roughness: 0.44,
+    metalness: 0.38,
+  });
+  const underSuitMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.68,
+    metalness: 0.2,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: trimHex,
+    roughness: 0.24,
+    metalness: 0.55,
+    emissive: trimHex,
+    emissiveIntensity: isEnemy ? 0.55 : 0.42,
+  });
+  const visorMat = new THREE.MeshStandardMaterial({
+    color: visorHex,
+    emissive: trimHex,
+    emissiveIntensity: 1.45,
+    roughness: 0.14,
+    metalness: 0.35,
+  });
+  const rifleBodyMat = new THREE.MeshStandardMaterial({
+    color: rifleBodyHex,
+    roughness: 0.38,
+    metalness: 0.6,
+  });
+  const rifleAccentMat = new THREE.MeshStandardMaterial({
+    color: rifleHex,
+    roughness: 0.25,
+    metalness: 0.5,
+    emissive: rifleHex,
+    emissiveIntensity: 0.4,
+  });
+  const outlineMat = new THREE.MeshBasicMaterial({
+    color: trimHex,
+    side: THREE.BackSide,
+  });
+
+  const addOutlinedPart = (
+    parent: THREE.Object3D,
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    rx = 0,
+    ry = 0,
+    rz = 0,
+    outlineScale = 1.09,
+    trackAs: 'body' | 'accent' | 'none' = 'body'
+  ): THREE.Mesh => {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(x, y, z);
+    mesh.rotation.set(rx, ry, rz);
+    mesh.castShadow = !isSoftwareGl;
+    parent.add(mesh);
+    if (trackAs === 'body') bodyParts.push(mesh);
+    else if (trackAs === 'accent') accentParts.push(mesh);
+
+    const outline = new THREE.Mesh(geo, outlineMat);
+    outline.position.set(x, y, z);
+    outline.rotation.set(rx, ry, rz);
+    outline.scale.setScalar(outlineScale);
+    parent.add(outline);
+    outlineParts.push(outline);
+    return mesh;
+  };
+
+  // 1. Articulated Left & Right Armored Legs (hip pivot at y = 0.84)
+  const buildLeg = (legGroup: THREE.Group, side: -1 | 1) => {
+    legGroup.position.set(side * 0.17, 0.84, 0);
+    // Thigh armor
+    addOutlinedPart(
+      legGroup,
+      new THREE.BoxGeometry(0.22, 0.4, 0.24),
+      underSuitMat,
+      0,
+      -0.2,
+      0,
+      0,
+      0,
+      0,
+      1.1,
+      'body'
+    );
+    // Angled knee guard
+    addOutlinedPart(
+      legGroup,
+      new THREE.BoxGeometry(0.18, 0.14, 0.14),
+      trimMat,
+      0,
+      -0.4,
+      -0.08,
+      0.18,
+      0,
+      0,
+      1.12,
+      'accent'
+    );
+    // Shin greave
+    addOutlinedPart(
+      legGroup,
+      new THREE.BoxGeometry(0.21, 0.36, 0.25),
+      armorMat,
+      0,
+      -0.58,
+      0.01,
+      0,
+      0,
+      0,
+      1.1,
+      'body'
+    );
+    // Armored boot
+    addOutlinedPart(
+      legGroup,
+      new THREE.BoxGeometry(0.23, 0.14, 0.34),
+      armorMat,
+      0,
+      -0.77,
+      -0.04,
+      0,
+      0,
+      0,
+      1.09,
+      'body'
+    );
+    group.add(legGroup);
+  };
+  buildLeg(leftLeg, -1);
+  buildLeg(rightLeg, 1);
+
+  // Pelvis & tactical utility belt
+  addOutlinedPart(
+    group,
+    new THREE.BoxGeometry(0.56, 0.18, 0.32),
+    armorMat,
+    0,
+    0.88,
+    0,
+    0,
+    0,
+    0,
+    1.09,
+    'body'
+  );
+  const beltTrim = new THREE.Mesh(
+    new THREE.BoxGeometry(0.6, 0.06, 0.35),
+    trimMat
+  );
+  beltTrim.position.set(0, 0.94, 0);
+  group.add(beltTrim);
+  accentParts.push(beltTrim);
+
+  // 2. Upper Body Pivot (tilts vertically with aim pitch; -Z is forward)
+  upperBody.position.y = 1.02;
+  group.add(upperBody);
+
+  // Tapered Chest Rig & Sternum Core
+  addOutlinedPart(
+    upperBody,
+    new THREE.BoxGeometry(0.66, 0.56, 0.38),
+    armorMat,
+    0,
+    0.22,
+    0,
+    0,
+    0,
+    0,
+    1.08,
+    'body'
+  );
+  const chestPlate = new THREE.Mesh(
+    new THREE.BoxGeometry(0.54, 0.34, 0.08),
+    trimMat
+  );
+  chestPlate.position.set(0, 0.26, -0.2);
+  upperBody.add(chestPlate);
+  accentParts.push(chestPlate);
+
+  // Sculpted Angled Shoulder Pauldrons
+  for (const side of [-1, 1] as const) {
+    addOutlinedPart(
+      upperBody,
+      new THREE.BoxGeometry(0.24, 0.2, 0.34),
+      trimMat,
+      side * 0.44,
+      0.38,
+      0,
+      0,
+      0,
+      side * -0.22,
+      1.1,
+      'accent'
+    );
+  }
+
+  // Skyhook Grapple Thruster Backpack (central spool + twin booster pods)
+  addOutlinedPart(
+    upperBody,
+    new THREE.BoxGeometry(0.42, 0.42, 0.22),
+    armorMat,
+    0,
+    0.26,
+    0.28,
+    0,
+    0,
+    0,
+    1.09,
+    'body'
+  );
+  for (const side of [-1, 1] as const) {
+    const pod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.11, 0.32, 8),
+      trimMat
+    );
+    pod.position.set(side * 0.16, 0.22, 0.36);
+    pod.rotation.x = 0.16;
+    upperBody.add(pod);
+    accentParts.push(pod);
+  }
+
+  // 3. Tactical Helmet + Armored Brow Crest + Glowing Visor
+  addOutlinedPart(
+    upperBody,
+    new THREE.BoxGeometry(0.36, 0.36, 0.38),
+    armorMat,
+    0,
+    0.69,
+    -0.01,
+    0,
+    0,
+    0,
+    1.1,
+    'body'
+  );
+  const browCrest = new THREE.Mesh(
+    new THREE.BoxGeometry(0.38, 0.09, 0.42),
+    trimMat
+  );
+  browCrest.position.set(0, 0.84, -0.02);
+  upperBody.add(browCrest);
+  accentParts.push(browCrest);
+
+  const visorMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.32, 0.13, 0.09),
+    visorMat
+  );
+  visorMesh.position.set(0, 0.69, -0.19);
+  upperBody.add(visorMesh);
+
+  // Arms holding Sniper Rifle
+  // Right trigger arm
+  addOutlinedPart(
+    upperBody,
+    new THREE.BoxGeometry(0.15, 0.34, 0.16),
+    underSuitMat,
+    0.42,
+    0.16,
+    -0.12,
+    0.65,
+    0,
+    0,
+    1.1,
+    'body'
+  );
+  // Left support forearm reaching forward under handguard
+  addOutlinedPart(
+    upperBody,
+    new THREE.BoxGeometry(0.14, 0.38, 0.15),
+    underSuitMat,
+    -0.28,
+    0.13,
+    -0.28,
+    0.95,
+    -0.55,
+    0,
+    1.1,
+    'body'
+  );
+
+  // 4. Multi-Part World-Space Sniper Rifle oriented along -Z
+  const rifleGroup = new THREE.Group();
+  rifleGroup.position.set(0.28, 0.15, -0.34);
+
+  const rifleReceiver = new THREE.Mesh(
+    new THREE.BoxGeometry(0.08, 0.1, 0.46),
+    rifleBodyMat
+  );
+  rifleGroup.add(rifleReceiver);
+
+  const rifleStock = new THREE.Mesh(
+    new THREE.BoxGeometry(0.065, 0.11, 0.24),
+    underSuitMat
+  );
+  rifleStock.position.set(0, -0.015, 0.32);
+  rifleGroup.add(rifleStock);
+
+  const rifleBarrel = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.018, 0.022, 0.56, 8),
+    rifleAccentMat
+  );
+  rifleBarrel.rotation.x = Math.PI / 2;
+  rifleBarrel.position.set(0, 0.02, -0.46);
+  rifleGroup.add(rifleBarrel);
+
+  const rifleMuzzle = new THREE.Mesh(
+    new THREE.BoxGeometry(0.05, 0.05, 0.09),
+    rifleAccentMat
+  );
+  rifleMuzzle.position.set(0, 0.02, -0.76);
+  rifleGroup.add(rifleMuzzle);
+
+  const rifleScope = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.026, 0.028, 0.28, 8),
+    rifleBodyMat
+  );
+  rifleScope.rotation.x = Math.PI / 2;
+  rifleScope.position.set(0, 0.085, -0.04);
+  rifleGroup.add(rifleScope);
+
+  upperBody.add(rifleGroup);
+
+  // Bright sniper optic glint when opponent is scoped in
+  const scopeGlint = new THREE.Mesh(
+    new THREE.SphereGeometry(0.12, 10, 10),
+    new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.95,
+    })
+  );
+  scopeGlint.position.set(0.28, 0.235, -0.26);
+  scopeGlint.visible = false;
+  upperBody.add(scopeGlint);
+
+  // High-visibility overhead enemy/ally diamond beacon
+  const markerMesh = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.16, 0),
+    new THREE.MeshBasicMaterial({
+      color: trimHex,
+      transparent: true,
+      opacity: 0.92,
+    })
+  );
+  markerMesh.position.y = 2.28;
+  group.add(markerMesh);
+
+  // 0.5s Respawn protection cyan energy shield shell
+  const shieldAura = new THREE.Mesh(
+    new THREE.SphereGeometry(1.18, 16, 12),
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    })
+  );
+  shieldAura.position.y = 1.0;
+  shieldAura.visible = false;
+  group.add(shieldAura);
+
+  // Contact shadow disc
+  const shadowDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(0.68, 16),
+    new THREE.MeshBasicMaterial({
+      color: 0x090d16,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+    })
+  );
+  shadowDisc.rotation.x = -Math.PI / 2;
+  shadowDisc.position.y = 0.025;
+  group.add(shadowDisc);
+
+  // 1-to-1 Combat Hitbox Wireframes
+  const hitboxGroup = new THREE.Group();
+  const bodyHitboxMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(BOT_BODY_RADIUS, BOT_BODY_RADIUS, BOT_BODY_HEIGHT, 14, 2),
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+    })
+  );
+  bodyHitboxMesh.position.y = BOT_BODY_HEIGHT / 2;
+  hitboxGroup.add(bodyHitboxMesh);
+
+  const headHitboxMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(BOT_HEAD_RADIUS, 12, 10),
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    })
+  );
+  headHitboxMesh.position.y = BOT_HEAD_CENTER_Y;
+  hitboxGroup.add(headHitboxMesh);
+
+  hitboxGroup.visible = false;
+  group.add(hitboxGroup);
+
+  const grappleLine = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.032, 0.032, 1, 6),
+    new THREE.MeshStandardMaterial({
+      color: trimHex,
+      emissive: trimHex,
+      emissiveIntensity: 1.3,
+      roughness: 0.25,
+      metalness: 0.4,
+    })
+  );
+  grappleLine.visible = false;
+
+  const grappleTip = new THREE.Mesh(
+    new THREE.ConeGeometry(0.22, 0.52, 6),
+    new THREE.MeshStandardMaterial({
+      color: 0xfbbf24,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.1,
+      roughness: 0.25,
+      metalness: 0.7,
+    })
+  );
+  grappleTip.visible = false;
+
+  return {
+    group,
+    upperBody,
+    leftLeg,
+    rightLeg,
+    bodyParts,
+    accentParts,
+    outlineParts,
+    outlineMat,
+    markerMesh,
+    visorMesh,
+    scopeGlint,
+    shieldAura,
+    shadowDisc,
+    hitboxGroup,
+    grappleLine,
+    grappleTip,
+  };
+}
+
+export function applyRemoteRigAllegiance(
+  rig: RemotePlayerRig,
+  isEnemy: boolean
+): void {
+  const trimHex = isEnemy ? 0xff2846 : 0x38bdf8;
+  const visorHex = isEnemy ? 0xff758f : 0x7dd3fc;
+
+  rig.outlineMat.color.setHex(trimHex);
+  (rig.markerMesh.material as THREE.MeshBasicMaterial).color.setHex(trimHex);
+
+  for (const part of rig.accentParts) {
+    const mat = part.material as THREE.MeshStandardMaterial;
+    mat.color.setHex(trimHex);
+    mat.emissive.setHex(trimHex);
+    mat.emissiveIntensity = isEnemy ? 0.55 : 0.42;
+  }
+
+  const visorMat = rig.visorMesh.material as THREE.MeshStandardMaterial;
+  visorMat.color.setHex(visorHex);
+  visorMat.emissive.setHex(trimHex);
+
+  const cableMat = rig.grappleLine.material as THREE.MeshStandardMaterial;
+  cableMat.color.setHex(trimHex);
+  cableMat.emissive.setHex(trimHex);
+}
+
+

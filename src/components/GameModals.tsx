@@ -7,8 +7,11 @@ import {
 import {
   ControlAction,
   ControlBindings,
+  getMapColorScheme,
   getSniperColorScheme,
   HudSnapshot,
+  MAP_COLOR_SCHEMES,
+  MapColorId,
   SniperColorId,
   SoundSettings,
 } from '../game/types';
@@ -16,10 +19,14 @@ import {
 type PauseTab = 'gameplay' | 'sound' | 'controls';
 
 interface PauseModalProps {
+  matchMode?: 'singleplayer' | 'multiplayer';
   sensitivity: number;
   onSensitivityChange: (value: number) => void;
   sniperColorId: SniperColorId;
   onCycleSniperColor: () => void;
+  mapColorId: MapColorId;
+  onCycleMapColor: () => void;
+  onSelectMapColor: (id: MapColorId) => void;
   toggleSniper: boolean;
   onToggleSniperChange: (enabled: boolean) => void;
   showHitboxes: boolean;
@@ -39,10 +46,14 @@ interface PauseModalProps {
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
+  matchMode = 'singleplayer',
   sensitivity,
   onSensitivityChange,
   sniperColorId,
   onCycleSniperColor,
+  mapColorId,
+  onCycleMapColor,
+  onSelectMapColor,
   toggleSniper,
   onToggleSniperChange,
   showHitboxes,
@@ -63,6 +74,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   const [activeTab, setActiveTab] = useState<PauseTab>('gameplay');
   const [listeningAction, setListeningAction] = useState<ControlAction | null>(null);
   const colorScheme = getSniperColorScheme(sniperColorId);
+  const mapScheme = getMapColorScheme(mapColorId);
 
   useEffect(() => {
     if (!listeningAction) {
@@ -130,17 +142,19 @@ export const PauseModal: React.FC<PauseModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="pause-title"
-        className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-lg p-6 md:p-7 shadow-2xl animate-hud-pop"
+        className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-lg p-6 md:p-7 shadow-2xl animate-hud-pop max-h-[92vh] overflow-y-auto"
       >
         <div className="flex items-baseline justify-between gap-4 mb-4">
           <h2
             id="pause-title"
             className="font-display text-4xl font-extrabold tracking-wide text-white uppercase"
           >
-            Match Paused
+            {matchMode === 'multiplayer' ? 'Settings' : 'Match Paused'}
           </h2>
           <span className="text-xs font-mono-hud text-slate-400 whitespace-nowrap shrink-0">
-            Esc / {formatControlCode(controls.pause)} to resume
+            {matchMode === 'multiplayer'
+              ? 'Live duel running · Esc to resume'
+              : `Esc / ${formatControlCode(controls.pause)} to resume`}
           </span>
         </div>
 
@@ -302,29 +316,41 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             <button
               type="button"
               role="switch"
-              aria-checked={aimAssist}
+              aria-checked={matchMode === 'multiplayer' ? false : aimAssist}
+              disabled={matchMode === 'multiplayer'}
               data-testid="toggle-aim-assist-button"
-              onClick={() => onAimAssistChange(!aimAssist)}
-              className="w-full flex items-center justify-between bg-slate-950/80 hover:bg-slate-800/90 border border-slate-700 rounded-md px-3.5 py-2 transition-colors cursor-pointer"
+              onClick={() => {
+                if (matchMode === 'multiplayer') return;
+                onAimAssistChange(!aimAssist);
+              }}
+              className={`w-full flex items-center justify-between border rounded-md px-3.5 py-2 transition-colors ${
+                matchMode === 'multiplayer'
+                  ? 'bg-slate-950/45 border-slate-800 opacity-55 cursor-not-allowed'
+                  : 'bg-slate-950/80 hover:bg-slate-800/90 border-slate-700 cursor-pointer'
+              }`}
             >
               <div className="text-left">
                 <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
                   Toggle Aim Assist
                 </div>
                 <div className="text-xs font-semibold text-white">
-                  {aimAssist
-                    ? 'Active · Target slowdown & subtle tracking'
-                    : 'Off · Raw unassisted mouse aim'}
+                  {matchMode === 'multiplayer'
+                    ? 'Deactivated in Multiplayer · Raw mouse aim enforced'
+                    : aimAssist
+                      ? 'Active · Target slowdown & subtle tracking'
+                      : 'Off · Raw unassisted mouse aim'}
                 </div>
               </div>
               <span
                 className={`px-2.5 py-0.5 rounded text-xs font-mono-hud font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
-                  aimAssist
-                    ? 'bg-emerald-400 text-slate-950'
-                    : 'bg-slate-800 text-slate-300 border border-slate-600'
+                  matchMode === 'multiplayer'
+                    ? 'bg-slate-900 text-rose-300 border border-rose-500/40'
+                    : aimAssist
+                      ? 'bg-emerald-400 text-slate-950'
+                      : 'bg-slate-800 text-slate-300 border border-slate-600'
                 }`}
               >
-                {aimAssist ? 'On' : 'Off'}
+                {matchMode === 'multiplayer' ? 'Disabled' : aimAssist ? 'On' : 'Off'}
               </span>
             </button>
 
@@ -356,6 +382,52 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 ))}
               </div>
             </button>
+
+            {/* Change Map Color Option */}
+            <div className="w-full flex items-center justify-between gap-3 bg-slate-950/80 border border-slate-700 rounded-md px-3.5 py-2">
+              <button
+                type="button"
+                data-testid="change-map-color-button"
+                onClick={onCycleMapColor}
+                className="flex-1 text-left cursor-pointer group"
+              >
+                <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300 group-hover:text-amber-300 transition-colors">
+                  Change Map Color
+                </div>
+                <div
+                  className="font-display text-lg font-bold tracking-wide text-white uppercase leading-tight"
+                  data-testid="map-color-name"
+                >
+                  {mapScheme.name}{' '}
+                  <span className="font-mono-hud text-xs text-slate-400 font-normal">
+                    {mapScheme.hexLabel}
+                  </span>
+                </div>
+              </button>
+              <div
+                className="flex items-center gap-1.5 shrink-0"
+                role="group"
+                aria-label="Map color presets"
+              >
+                {MAP_COLOR_SCHEMES.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`map-color-${preset.id}`}
+                    title={`${preset.name} (${preset.hexLabel})`}
+                    aria-label={`Set map color to ${preset.name}`}
+                    aria-pressed={preset.id === mapColorId}
+                    onClick={() => onSelectMapColor(preset.id)}
+                    className={`w-5 h-5 rounded-sm border transition-transform cursor-pointer ${
+                      preset.id === mapColorId
+                        ? 'border-amber-400 ring-2 ring-amber-400/60 scale-110'
+                        : 'border-slate-500/70 hover:scale-105'
+                    }`}
+                    style={{ backgroundColor: preset.swatchHex }}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
         )}
 
@@ -560,22 +632,32 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           >
             Resume
           </button>
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={onRestart}
-              className="py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-100 font-display text-lg font-bold tracking-wider uppercase rounded-md border border-slate-600 transition-colors cursor-pointer"
-            >
-              Restart Match
-            </button>
+          {matchMode === 'multiplayer' ? (
             <button
               type="button"
               onClick={onTitle}
-              className="py-2.5 px-4 bg-slate-800/60 hover:bg-slate-800 text-slate-300 font-display text-lg font-bold tracking-wider uppercase rounded-md border border-slate-700 transition-colors cursor-pointer"
+              className="w-full py-2.5 px-4 bg-slate-800/80 hover:bg-slate-800 text-rose-300 font-display text-lg font-bold tracking-wider uppercase rounded-md border border-slate-700 transition-colors cursor-pointer"
             >
-              Return to Title
+              Leave Room
             </button>
-          </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={onRestart}
+                className="py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-100 font-display text-lg font-bold tracking-wider uppercase rounded-md border border-slate-600 transition-colors cursor-pointer"
+              >
+                Restart Match
+              </button>
+              <button
+                type="button"
+                onClick={onTitle}
+                className="py-2.5 px-4 bg-slate-800/60 hover:bg-slate-800 text-slate-300 font-display text-lg font-bold tracking-wider uppercase rounded-md border border-slate-700 transition-colors cursor-pointer"
+              >
+                Return to Title
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -595,10 +677,17 @@ export const RespawnModal: React.FC<RespawnModalProps> = ({
 }) => {
   const accuracy =
     hud.shotsFired > 0 ? Math.round((hud.shotsHit / hud.shotsFired) * 100) : 0;
+  const isMultiplayer = hud.matchMode === 'multiplayer';
+  const totalDelay =
+    isMultiplayer && hud.multiplayerMode === '1v1'
+      ? 0.85
+      : isMultiplayer
+        ? 2.5
+        : 2.0;
   const respawnReady = hud.respawnCooldown <= 0;
   const progressPct = Math.max(
     0,
-    Math.min(100, ((2.0 - hud.respawnCooldown) / 2.0) * 100)
+    Math.min(100, ((totalDelay - hud.respawnCooldown) / totalDelay) * 100)
   );
 
   return (
@@ -671,26 +760,34 @@ export const RespawnModal: React.FC<RespawnModalProps> = ({
         </div>
 
         <div className="flex items-center gap-3">
-          <button
-            type="button"
-            data-start="true"
-            data-respawn="true"
-            disabled={!respawnReady}
-            onClick={onRespawn}
-            className={`flex-1 py-3.5 px-5 font-display text-xl font-bold tracking-wider uppercase rounded-md transition-all ${
-              respawnReady
-                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
-                : 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed'
-            }`}
-          >
-            {respawnReady ? 'Respawn' : `Respawn (${hud.respawnCooldown.toFixed(1)}s)`}
-          </button>
+          {isMultiplayer ? (
+            <div className="flex-1 py-3.5 px-5 bg-slate-800 text-sky-300 border border-slate-700 font-display text-xl font-bold tracking-wider uppercase rounded-md text-center">
+              {respawnReady
+                ? 'Redeploying...'
+                : `Auto-Redeploy (${hud.respawnCooldown.toFixed(1)}s)`}
+            </div>
+          ) : (
+            <button
+              type="button"
+              data-start="true"
+              data-respawn="true"
+              disabled={!respawnReady}
+              onClick={onRespawn}
+              className={`flex-1 py-3.5 px-5 font-display text-xl font-bold tracking-wider uppercase rounded-md transition-all ${
+                respawnReady
+                  ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                  : 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed'
+              }`}
+            >
+              {respawnReady ? 'Respawn' : `Respawn (${hud.respawnCooldown.toFixed(1)}s)`}
+            </button>
+          )}
           <button
             type="button"
             onClick={onTitle}
             className="py-3.5 px-5 bg-slate-800 hover:bg-slate-700 text-slate-100 font-display text-xl font-bold tracking-wider uppercase rounded-md border border-slate-600 transition-colors cursor-pointer"
           >
-            Title
+            {isMultiplayer ? 'Leave Room' : 'Title'}
           </button>
         </div>
       </div>

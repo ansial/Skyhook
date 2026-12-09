@@ -10,12 +10,27 @@ import {
   PLAYER_SPAWN,
 } from './arenaData';
 import {
+  applyMapColorScheme,
+  applyRemoteRigAllegiance,
   applySniperColorScheme,
   ArenaVisualRefs,
   BotVisualRig,
   buildArenaEnvironment,
   createBotRig,
+  createRemotePlayerRig,
+  RemotePlayerRig,
 } from './arenaBuilder';
+import { MultiplayerClient } from './multiplayerClient';
+import {
+  DUEL_DURATION_SEC,
+  DUEL_KILL_LIMIT,
+  MultiplayerKillEvent,
+  MultiplayerRoomSnapshot,
+  ROOM_MODE_INFO,
+  ServerWsMessage,
+  SpawnPoint,
+  TeamId,
+} from './multiplayerShared';
 import { SoundEngine } from './audio';
 import {
   applyDamageWithShield,
@@ -42,11 +57,15 @@ import {
   ControlAction,
   ControlBindings,
   BotEntity,
+  computeFpsValue,
   GamePhase,
+  getMapColorScheme,
   getSniperColorScheme,
   HudSnapshot,
   InputState,
   KillFeedEntry,
+  MAP_COLOR_SCHEMES,
+  MapColorId,
   PlayerState,
   SNIPER_COLOR_SCHEMES,
   SniperColorId,
@@ -85,6 +104,30 @@ interface TracerSlot {
   mesh: THREE.Mesh;
   life: number;
   maxLife: number;
+}
+
+interface RemoteInterpolatedPlayer {
+  id: string;
+  name: string;
+  team: TeamId | null;
+  isEnemy: boolean;
+  pos: THREE.Vector3;
+  targetPos: THREE.Vector3;
+  yaw: number;
+  targetYaw: number;
+  pitch: number;
+  targetPitch: number;
+  scoped: boolean;
+  grappleActive: boolean;
+  grapplePoint: Vec3 | null;
+  alive: boolean;
+  hp: number;
+  maxHp: number;
+  respawnShieldTimer: number;
+  sniperColorId: SniperColorId;
+  hitFlashTimer: number;
+  koTimer: number;
+  stridePhase: number;
 }
 
 function detectSoftwareWebGL(): boolean {
@@ -130,6 +173,19 @@ export class SkyhookEngine {
   private bots: BotEntity[] = [];
   private botRigs = new Map<string, BotVisualRig>();
 
+  // Multiplayer runtime state
+  private matchMode: 'singleplayer' | 'multiplayer' = 'singleplayer';
+  private mpClient: MultiplayerClient | null = null;
+  private mpLocalPlayerId: string | null = null;
+  private mpRoom: MultiplayerRoomSnapshot | null = null;
+  private mpRole: 'duelist' | 'spectator' | null = null;
+  private mpSpectatorIndex = 0;
+  private mpStateSendAccum = 0;
+  private remoteStates = new Map<string, RemoteInterpolatedPlayer>();
+  private remoteRigs = new Map<string, RemotePlayerRig>();
+  private prevLocalMpHp = MAX_HEALTH;
+  private prevLocalMpAlive = true;
+
   // Pooled particles & tracers
   private particleMesh: THREE.InstancedMesh;
   private particles: ParticleSlot[] = [];
@@ -151,6 +207,7 @@ export class SkyhookEngine {
   private aimAssist = false;
   private controls: ControlBindings = { ...DEFAULT_CONTROL_BINDINGS };
   private sniperColorId: SniperColorId = 'cobalt-sky';
+  private mapColorId: MapColorId = 'white';
   private respawnTimer = 0;
   private respawnShieldTimer = 0;
   private deathAnimTimer = 0;
@@ -177,6 +234,9 @@ export class SkyhookEngine {
   private titleTourAngle = 0.65;
   private pointerLocked = false;
   private hudSyncAccumulator = 0;
+  private fpsFrames = 0;
+  private fpsAccumSec = 0;
+  private currentFps = 0;
 
   private frameId = 0;
   private lastTimestamp = performance.now();
@@ -199,6 +259,10 @@ export class SkyhookEngine {
       const savedColor = localStorage.getItem('skyhook_sniper_color') as SniperColorId | null;
       if (savedColor && SNIPER_COLOR_SCHEMES.some((s) => s.id === savedColor)) {
         this.sniperColorId = savedColor;
+      }
+      const savedMapColor = localStorage.getItem('skyhook_map_color') as MapColorId | null;
+      if (savedMapColor && MAP_COLOR_SCHEMES.some((m) => m.id === savedMapColor)) {
+        this.mapColorId = savedMapColor;
       }
       const savedToggle = localStorage.getItem('skyhook_toggle_sniper');
       if (savedToggle === 'true' || savedToggle === 'false') {
@@ -289,9 +353,16 @@ export class SkyhookEngine {
     rimLight.position.set(-60, 42, -55);
     this.scene.add(rimLight);
 
-    // Build Non-Textured-Grid Rivals Arena + Viewmodel
-    this.arenaRefs = buildArenaEnvironment(this.scene, this.isSoftwareGl);
+    const initialMapScheme = getMapColorScheme(this.mapColorId);
+    this.scene.background = new THREE.Color(initialMapScheme.sky);
+    this.scene.fog = new THREE.Fog(initialMapScheme.fog, 85, 255);
+    this.arenaRefs = buildArenaEnvironment(
+      this.scene,
+      this.isSoftwareGl,
+      initialMapScheme
+    );
     applySniperColorScheme(this.arenaRefs, getSniperColorScheme(this.sniperColorId));
+    applyMapColorScheme(this.scene, this.arenaRefs, initialMapScheme);
     this.camera.add(this.arenaRefs.sniperViewmodel);
 
     // Pre-allocate pooled particle ring buffer (96 instances)
@@ -451,6 +522,12 @@ export class SkyhookEngine {
 
   public startMatch(): void {
     this.sound.warmUp();
+    this.clearRemotePlayers();
+    this.matchMode = 'singleplayer';
+    this.mpClient = null;
+    this.mpLocalPlayerId = null;
+    this.mpRoom = null;
+    this.mpRole = null;
     this.resetMatchEntities();
     this.setPhase('playing');
     if (document.activeElement instanceof HTMLElement) {
@@ -461,7 +538,423 @@ export class SkyhookEngine {
     this.emitHud();
   }
 
+  public startMultiplayerMatch(
+    room: MultiplayerRoomSnapshot,
+    localPlayerId: string,
+    client: MultiplayerClient
+  ): void {
+    this.sound.warmUp();
+    this.clearBots();
+    this.clearRemotePlayers();
+    this.matchMode = 'multiplayer';
+    this.mpClient = client;
+    this.mpLocalPlayerId = localPlayerId;
+    this.mpRoom = room;
+    this.mpStateSendAccum = 0;
+
+    this.eliminations = 0;
+    this.deaths = 0;
+    this.shotsFired = 0;
+    this.shotsHit = 0;
+    this.headshots = 0;
+    this.airshots = 0;
+    this.streak = 0;
+    this.elapsedSeconds = 0;
+    this.respawnTimer = 0;
+    this.deathAnimTimer = 0;
+    this.spawnAnimTimer = 0.65;
+    this.wasGrounded = true;
+    this.landingDip = 0;
+    this.ammoRefillSeq = 0;
+    this.healSeq = 0;
+    this.respawnHudAccum = 0;
+    this.respawnShieldTimer = RESPAWN_SHIELD_DURATION;
+    this.inspectTimer = 0;
+    this.sound.stopInspect();
+    this.idleTimer = 0;
+    this.idleInspectTriggered = false;
+    this.killFeed = [];
+    this.killFeedSeq = 0;
+    this.lastDamageBotId = null;
+    this.hitstopTimer = 0;
+    this.cameraShakeTrauma = 0;
+    this.muzzleFlashTimer = 0;
+    this.hitmarkerTimer = 0;
+    this.hitmarkerType = 'none';
+    this.clearHeldInputs();
+
+    const localPlayer = room.players.find((p) => p.id === localPlayerId);
+    this.mpRole = localPlayer?.role ?? 'spectator';
+    const modeMeta = ROOM_MODE_INFO[room.mode];
+
+    if (this.mpRole === 'duelist' && localPlayer) {
+      const spawn: SpawnPoint = {
+        x: localPlayer.pos.x,
+        y: localPlayer.pos.y,
+        z: localPlayer.pos.z,
+        yaw: localPlayer.yaw,
+        pitch: localPlayer.pitch,
+      };
+      this.player = createInitialPlayer(spawn);
+      this.prevLocalMpHp = MAX_HEALTH;
+      this.prevLocalMpAlive = true;
+      this.calloutText = `${modeMeta.label} · FIRST TO ${room.killLimit}`;
+      this.calloutType = 'normal';
+      this.calloutTimer = 2.0;
+    } else {
+      this.player = createInitialPlayer(PLAYER_SPAWN);
+      this.mpSpectatorIndex = 0;
+      this.respawnShieldTimer = 0;
+      this.spawnAnimTimer = 0;
+      this.calloutText = `SPECTATING ${modeMeta.label}`;
+      this.calloutType = 'normal';
+      this.calloutTimer = 2.0;
+    }
+
+    this.syncRemotePlayersFromRoom(room);
+    this.setPhase('playing');
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    this.renderer.domElement.focus?.();
+    this.requestPointerLockSafe();
+    this.emitHud();
+  }
+
+  public applyMultiplayerRoomState(room: MultiplayerRoomSnapshot): void {
+    if (this.matchMode !== 'multiplayer') return;
+    this.mpRoom = room;
+    this.syncRemotePlayersFromRoom(room);
+
+    const local = room.players.find((p) => p.id === this.mpLocalPlayerId);
+    if (local) {
+      this.mpRole = local.role;
+      this.eliminations = local.kills;
+      this.deaths = local.deaths;
+      this.shotsFired = local.shotsFired;
+      this.shotsHit = local.shotsHit;
+      this.headshots = local.headshots;
+      this.airshots = local.airshots;
+      this.streak = local.streak;
+
+      if (local.role === 'duelist') {
+        if (local.alive && local.hp < this.prevLocalMpHp) {
+          const dmg = this.prevLocalMpHp - local.hp;
+          this.cameraShakeTrauma = Math.min(1, this.cameraShakeTrauma + 0.45);
+          this.sound.playPlayerHurt();
+          this.calloutText = `HIT -${dmg} HP`;
+          this.calloutType = 'damage';
+          this.calloutTimer = 0.9;
+        }
+        setHealth(this.player, local.hp);
+        this.prevLocalMpHp = local.hp;
+        this.respawnShieldTimer = local.respawnShieldTimer;
+
+        if (this.prevLocalMpAlive && !local.alive) {
+          this.prevLocalMpAlive = false;
+          this.respawnTimer = local.respawnTimer;
+          this.deathAnimTimer = 0.55;
+          this.sound.playMatchEnd(false);
+          this.setPhase('respawn');
+        } else if (!local.alive) {
+          this.respawnTimer = local.respawnTimer;
+        }
+      }
+    }
+
+    this.emitHud();
+  }
+
+  public handleMultiplayerPlayerRespawned(
+    playerId: string,
+    spawn: SpawnPoint,
+    room: MultiplayerRoomSnapshot
+  ): void {
+    if (this.matchMode !== 'multiplayer') return;
+    this.mpRoom = room;
+
+    if (playerId === this.mpLocalPlayerId) {
+      this.player = createInitialPlayer(spawn);
+      this.mpRole = 'duelist';
+      this.prevLocalMpHp = MAX_HEALTH;
+      this.prevLocalMpAlive = true;
+      this.respawnTimer = 0;
+      this.respawnShieldTimer = RESPAWN_SHIELD_DURATION;
+      this.deathAnimTimer = 0;
+      this.spawnAnimTimer = 0.65;
+      this.wasGrounded = true;
+      this.landingDip = 0;
+      this.scopeKeyHeld = false;
+      this.scopeMouseHeld = false;
+      this.scopeToggleLatched = false;
+      this.calloutText = 'REDEPLOYED';
+      this.calloutType = 'normal';
+      this.calloutTimer = 1.3;
+      this.clearHeldInputs();
+      if (this.phase === 'respawn') {
+        this.setPhase('playing');
+        this.requestPointerLockSafe();
+      }
+      this.sound.playRespawn();
+      _v1.set(spawn.x, spawn.y + 1.1, spawn.z);
+      this.spawnBurst(_v1, 20, 0x38bdf8, 9);
+      this.syncRemotePlayersFromRoom(room);
+      this.emitHud();
+      return;
+    }
+
+    this.syncRemotePlayersFromRoom(room);
+    const remote = this.remoteStates.get(playerId);
+    if (remote) {
+      remote.pos.set(spawn.x, spawn.y, spawn.z);
+      remote.targetPos.set(spawn.x, spawn.y, spawn.z);
+      remote.yaw = spawn.yaw;
+      remote.targetYaw = spawn.yaw;
+      remote.pitch = spawn.pitch;
+      remote.targetPitch = spawn.pitch;
+      remote.alive = true;
+      remote.koTimer = 0;
+      remote.respawnShieldTimer = RESPAWN_SHIELD_DURATION;
+      _v1.set(spawn.x, spawn.y + 1.1, spawn.z);
+      this.spawnBurst(_v1, 14, remote.isEnemy ? 0xff2846 : 0x38bdf8, 8);
+    }
+    this.emitHud();
+  }
+
+  public handleMultiplayerShotResult(
+    msg: Extract<ServerWsMessage, { type: 'shot_result' }>
+  ): void {
+    if (this.matchMode !== 'multiplayer') return;
+
+    if (msg.shooterId === this.mpLocalPlayerId) {
+      this.player.ammo = msg.ammo;
+      this.player.reloading = msg.reloading;
+      this.player.reloadTimer = msg.reloadTimer;
+      this.player.boltTimer = msg.boltTimer;
+      if (!msg.fired) return;
+
+      _v2.set(msg.tracerEnd.x, msg.tracerEnd.y, msg.tracerEnd.z);
+      if (msg.hitPlayerId) {
+        if (msg.shieldBlocked) {
+          this.sound.playShieldBlock();
+          this.calloutText = 'SHIELDED';
+          this.calloutType = 'normal';
+          this.calloutTimer = 0.65;
+          this.spawnBurst(_v2, 12, 0x38bdf8, 8);
+        } else {
+          this.hitmarkerTimer = 0.24;
+          this.hitmarkerType = msg.headshot ? 'head' : 'body';
+          this.sound.playHitmarker(msg.headshot);
+          const remote = this.remoteStates.get(msg.hitPlayerId);
+          if (remote) remote.hitFlashTimer = 0.09;
+          this.spawnBurst(_v2, 18, msg.headshot ? 0xfbbf24 : 0xf43f5e, 11);
+
+          if (msg.killed) {
+            this.hitstopTimer = 0.045;
+            this.cameraShakeTrauma = Math.min(1, this.cameraShakeTrauma + 0.16);
+            this.ammoRefillSeq += 1;
+            if (msg.healed > 0) this.healSeq += 1;
+            this.scopeKeyHeld = false;
+            this.scopeMouseHeld = false;
+            this.scopeToggleLatched = false;
+            const wasScoped = this.player.scoped;
+            this.player.scoped = false;
+            if (wasScoped) {
+              this.sound.playScopeToggle(false);
+            }
+            const healTag = msg.healed > 0 ? ` · +${msg.healed} HP` : '';
+            this.calloutText = msg.headshot
+              ? `HEADSHOT KILL${healTag}`
+              : `ELIMINATED${healTag}`;
+            this.calloutType = msg.headshot ? 'headshot' : msg.healed > 0 ? 'heal' : 'normal';
+            this.calloutTimer = 1.8;
+          }
+        }
+      } else {
+        this.spawnBurst(_v2, 7, 0x94a3b8, 6);
+      }
+      this.emitHud();
+      return;
+    }
+
+    // Remote opponent or spectated player fired
+    if (!msg.fired) return;
+    _v1.set(msg.tracerStart.x, msg.tracerStart.y, msg.tracerStart.z);
+    _v2.set(msg.tracerEnd.x, msg.tracerEnd.y, msg.tracerEnd.z);
+    const shooterRemote = this.remoteStates.get(msg.shooterId);
+    const tracerHex = msg.headshot
+      ? 0xfbbf24
+      : shooterRemote
+        ? getSniperColorScheme(shooterRemote.sniperColorId).tracer
+        : 0xf43f5e;
+    this.spawnTracer(_v1, _v2, tracerHex);
+    this.spawnBurst(_v2, msg.hitPlayerId ? 14 : 6, tracerHex, 8);
+    this.sound.playSniperShot();
+
+    if (msg.hitPlayerId === this.mpLocalPlayerId && msg.shieldBlocked) {
+      this.sound.playShieldBlock();
+      this.calloutText = 'SHIELDED';
+      this.calloutType = 'normal';
+      this.calloutTimer = 0.55;
+      this.emitHud();
+    }
+  }
+
+  public handleMultiplayerKillEvent(
+    event: MultiplayerKillEvent,
+    room: MultiplayerRoomSnapshot
+  ): void {
+    if (this.matchMode !== 'multiplayer') return;
+    this.mpRoom = room;
+    this.pushKillFeedEntry(
+      event.killerName,
+      event.victimName,
+      event.headshot,
+      event.airshot,
+      event.grappleShot,
+      event.killerId === this.mpLocalPlayerId
+    );
+    if (event.victimId !== this.mpLocalPlayerId) {
+      const victim = this.remoteStates.get(event.victimId);
+      if (victim) {
+        victim.alive = false;
+        victim.koTimer = 0.42;
+      }
+    }
+    this.emitHud();
+  }
+
+  public handleMultiplayerMatchEnded(room: MultiplayerRoomSnapshot): void {
+    if (this.matchMode !== 'multiplayer') return;
+    this.mpRoom = room;
+    this.sound.stopInspect();
+    this.setPhase('ended');
+    const localPlayer = room.players.find((p) => p.id === this.mpLocalPlayerId);
+    const isWinner =
+      room.mode === 'tdm'
+        ? Boolean(room.winnerTeam && localPlayer?.team === room.winnerTeam)
+        : room.winnerId !== null && room.winnerId === this.mpLocalPlayerId;
+    this.sound.playMatchEnd(isWinner);
+    this.emitHud();
+  }
+
+  public exitMultiplayerToTitle(): void {
+    this.clearRemotePlayers();
+    this.matchMode = 'singleplayer';
+    this.mpClient = null;
+    this.mpLocalPlayerId = null;
+    this.mpRoom = null;
+    this.mpRole = null;
+    this.resetMatchEntities();
+    this.setPhase('title');
+    this.emitHud();
+  }
+
+  private clearBots(): void {
+    for (const rig of this.botRigs.values()) {
+      this.scene.remove(rig.group);
+    }
+    this.botRigs.clear();
+    this.bots = [];
+  }
+
+  private clearRemotePlayers(): void {
+    for (const rig of this.remoteRigs.values()) {
+      this.scene.remove(rig.group);
+      this.scene.remove(rig.grappleLine);
+      this.scene.remove(rig.grappleTip);
+    }
+    this.remoteRigs.clear();
+    this.remoteStates.clear();
+  }
+
+  private syncRemotePlayersFromRoom(room: MultiplayerRoomSnapshot): void {
+    const activeIds = new Set<string>();
+    const localPlayer = room.players.find((p) => p.id === this.mpLocalPlayerId);
+
+    for (const p of room.players) {
+      if (p.role !== 'duelist' || p.id === this.mpLocalPlayerId) continue;
+      activeIds.add(p.id);
+      const isEnemy =
+        room.mode === 'tdm'
+          ? Boolean(p.team && localPlayer?.team ? p.team !== localPlayer.team : p.team === 'red')
+          : true;
+
+      const existing = this.remoteStates.get(p.id);
+      if (!existing) {
+        const state: RemoteInterpolatedPlayer = {
+          id: p.id,
+          name: p.name,
+          team: p.team,
+          isEnemy,
+          pos: new THREE.Vector3(p.pos.x, p.pos.y, p.pos.z),
+          targetPos: new THREE.Vector3(p.pos.x, p.pos.y, p.pos.z),
+          yaw: p.yaw,
+          targetYaw: p.yaw,
+          pitch: p.pitch,
+          targetPitch: p.pitch,
+          scoped: p.scoped,
+          grappleActive: p.grappleActive,
+          grapplePoint: p.grapplePoint ? { ...p.grapplePoint } : null,
+          alive: p.alive,
+          hp: p.hp,
+          maxHp: p.maxHp,
+          respawnShieldTimer: p.respawnShieldTimer,
+          sniperColorId: p.sniperColorId,
+          hitFlashTimer: 0,
+          koTimer: 0,
+          stridePhase: 0,
+        };
+        this.remoteStates.set(p.id, state);
+        const rig = createRemotePlayerRig(
+          this.isSoftwareGl,
+          getSniperColorScheme(p.sniperColorId),
+          isEnemy
+        );
+        rig.group.position.copy(state.pos);
+        rig.hitboxGroup.visible = this.showHitboxes && state.alive;
+        this.scene.add(rig.group);
+        this.scene.add(rig.grappleLine);
+        this.scene.add(rig.grappleTip);
+        this.remoteRigs.set(p.id, rig);
+      } else {
+        existing.name = p.name;
+        existing.team = p.team;
+        if (existing.isEnemy !== isEnemy) {
+          existing.isEnemy = isEnemy;
+          const rig = this.remoteRigs.get(p.id);
+          if (rig) applyRemoteRigAllegiance(rig, isEnemy);
+        }
+        existing.targetPos.set(p.pos.x, p.pos.y, p.pos.z);
+        existing.targetYaw = p.yaw;
+        existing.targetPitch = p.pitch;
+        existing.scoped = p.scoped;
+        existing.grappleActive = p.grappleActive;
+        existing.grapplePoint = p.grapplePoint ? { ...p.grapplePoint } : null;
+        existing.alive = p.alive;
+        existing.hp = p.hp;
+        existing.maxHp = p.maxHp;
+        existing.respawnShieldTimer = p.respawnShieldTimer;
+        existing.sniperColorId = p.sniperColorId;
+      }
+    }
+
+    for (const id of Array.from(this.remoteStates.keys())) {
+      if (!activeIds.has(id)) {
+        this.remoteStates.delete(id);
+        const rig = this.remoteRigs.get(id);
+        if (rig) {
+          this.scene.remove(rig.group);
+          this.scene.remove(rig.grappleLine);
+          this.scene.remove(rig.grappleTip);
+          this.remoteRigs.delete(id);
+        }
+      }
+    }
+  }
+
   public respawnPlayer(): void {
+    if (this.matchMode === 'multiplayer') return;
     if (this.phase !== 'respawn' || this.respawnTimer > 0) return;
     this.player = createInitialPlayer(PLAYER_SPAWN);
     this.streak = 0;
@@ -515,6 +1008,11 @@ export class SkyhookEngine {
   }
 
   public returnToTitle(): void {
+    if (this.matchMode === 'multiplayer') {
+      this.mpClient?.leaveRoom();
+      this.exitMultiplayerToTitle();
+      return;
+    }
     this.resetMatchEntities();
     this.setPhase('title');
     this.emitHud();
@@ -567,6 +1065,10 @@ export class SkyhookEngine {
   }
 
   public setAimAssist(enabled: boolean): void {
+    if (this.matchMode === 'multiplayer') {
+      this.emitHud();
+      return;
+    }
     this.aimAssist = enabled;
     try {
       localStorage.setItem('skyhook_aim_assist', String(enabled));
@@ -582,6 +1084,12 @@ export class SkyhookEngine {
       const rig = this.botRigs.get(bot.id);
       if (rig) {
         rig.hitboxGroup.visible = this.showHitboxes && bot.alive;
+      }
+    }
+    for (const [id, remote] of this.remoteStates) {
+      const rig = this.remoteRigs.get(id);
+      if (rig) {
+        rig.hitboxGroup.visible = this.showHitboxes && remote.alive;
       }
     }
   }
@@ -613,8 +1121,29 @@ export class SkyhookEngine {
     const next = SNIPER_COLOR_SCHEMES[(idx + 1) % SNIPER_COLOR_SCHEMES.length];
     this.sniperColorId = next.id;
     applySniperColorScheme(this.arenaRefs, next);
+    if (this.matchMode === 'multiplayer') {
+      this.mpClient?.setColor(next.id);
+    }
     try {
       localStorage.setItem('skyhook_sniper_color', next.id);
+    } catch {
+      // Ignore storage errors
+    }
+    this.emitHud();
+  }
+
+  public cycleMapColor(): void {
+    const idx = MAP_COLOR_SCHEMES.findIndex((m) => m.id === this.mapColorId);
+    const next = MAP_COLOR_SCHEMES[(idx + 1) % MAP_COLOR_SCHEMES.length];
+    this.setMapColor(next.id);
+  }
+
+  public setMapColor(id: MapColorId): void {
+    const scheme = getMapColorScheme(id);
+    this.mapColorId = scheme.id;
+    applyMapColorScheme(this.scene, this.arenaRefs, scheme);
+    try {
+      localStorage.setItem('skyhook_map_color', scheme.id);
     } catch {
       // Ignore storage errors
     }
@@ -662,6 +1191,17 @@ export class SkyhookEngine {
 
   private handleInputDown(code: string, isRepeat: boolean, preventDefault?: () => void): void {
     if (this.phase !== 'playing') return;
+
+    if (this.matchMode === 'multiplayer' && this.mpRole === 'spectator') {
+      if (
+        (code === this.controls.shoot || code === this.controls.jumpGrapple) &&
+        !isRepeat
+      ) {
+        this.mpSpectatorIndex = (this.mpSpectatorIndex + 1) % 2;
+        this.emitHud();
+      }
+      return;
+    }
 
     if (code === this.controls.jumpGrapple) {
       preventDefault?.();
@@ -711,6 +1251,9 @@ export class SkyhookEngine {
       if (startSniperReload(this.player)) {
         this.scopeToggleLatched = false;
         this.sound.playReload();
+        if (this.matchMode === 'multiplayer') {
+          this.mpClient?.sendReloadStart();
+        }
         this.syncScopeState();
         this.emitHud();
       }
@@ -775,6 +1318,9 @@ export class SkyhookEngine {
     }
 
     if (this.phase === 'title') {
+      if (document.body.dataset.modalOpen === 'true') {
+        return;
+      }
       const targetBtn =
         e.target instanceof HTMLElement ? e.target.closest('button') : null;
       if (targetBtn && !targetBtn.hasAttribute('data-start')) {
@@ -788,7 +1334,7 @@ export class SkyhookEngine {
     }
 
     if (this.phase === 'respawn') {
-      if (e.code === 'Enter' || e.code === 'Space') {
+      if (this.matchMode === 'singleplayer' && (e.code === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
         this.respawnPlayer();
       }
@@ -822,18 +1368,19 @@ export class SkyhookEngine {
         ? 0.0016
         : 0.00195;
     let sens = baseSens * this.sensitivity;
-    if (this.aimAssist) {
+    if (this.aimAssist && this.matchMode === 'singleplayer') {
       const eyeOrigin: Vec3 = {
         x: this.player.pos.x,
         y: this.player.pos.y + PLAYER_EYE_HEIGHT,
         z: this.player.pos.z,
       };
+      const aimTargets = this.getAimAssistTargets();
       const assist = computeAimAssistStep(
         this.player.yaw,
         this.player.pitch,
         this.player.scoped,
         eyeOrigin,
-        this.bots,
+        aimTargets,
         ARENA_BOXES,
         0.016
       );
@@ -946,6 +1493,38 @@ export class SkyhookEngine {
     }
   }
 
+  private getAimAssistTargets(): BotEntity[] {
+    if (this.matchMode === 'singleplayer') {
+      return this.bots;
+    }
+    const list: BotEntity[] = [];
+    for (const r of this.remoteStates.values()) {
+      if (!r.alive) continue;
+      list.push({
+        id: r.id,
+        archetype: 'marksman',
+        pos: { x: r.pos.x, y: r.pos.y, z: r.pos.z },
+        vel: { x: 0, y: 0, z: 0 },
+        yaw: r.yaw,
+        hpBits: new Uint8Array([r.hp]),
+        maxHp: r.maxHp,
+        alive: true,
+        respawnTimer: 0,
+        koTimer: 0,
+        hitFlashTimer: 0,
+        telegraphTimer: 0,
+        attackCooldown: 0,
+        patrolIndex: 0,
+        patrolTargets: [],
+        strafeDir: 1,
+        strafeTimer: 0,
+        hasLineOfSight: true,
+        spawnAnimTimer: 0,
+      });
+    }
+    return list;
+  }
+
   private fireSniper(): void {
     const wasScoped = this.player.scoped;
     const eyeOrigin: Vec3 = {
@@ -954,6 +1533,56 @@ export class SkyhookEngine {
       z: this.player.pos.z,
     };
     const aimDir = getLookDirection(this.player.yaw, this.player.pitch);
+
+    if (this.matchMode === 'multiplayer') {
+      if (
+        this.mpRole !== 'duelist' ||
+        this.player.reloading ||
+        this.player.boltTimer > 0 ||
+        this.player.ammo <= 0
+      ) {
+        return;
+      }
+
+      this.player.ammo -= 1;
+      this.player.boltTimer = 0.72;
+      this.player.recoilPitch += this.player.scoped ? 0.032 : 0.048;
+      if (this.player.ammo === 0) {
+        this.player.reloading = true;
+        this.player.reloadTimer = SNIPER_RELOAD_TIME;
+      }
+
+      this.shotsFired += 1;
+      this.sound.playSniperShot();
+      if (this.player.reloading) {
+        this.sound.playReload();
+      }
+      this.muzzleFlashTimer = 0.055;
+      this.cameraShakeTrauma = Math.min(1, this.cameraShakeTrauma + 0.36);
+
+      const wallHit = raycastBoxes(eyeOrigin, aimDir, ARENA_BOXES, 220, false);
+      const dist = wallHit ? wallHit.distance : 220;
+      _v1.set(
+        this.player.scoped ? 0 : 0.24,
+        this.player.scoped ? -0.06 : -0.18,
+        -0.95
+      );
+      _v1.applyMatrix4(this.camera.matrixWorld);
+      _v2.set(
+        eyeOrigin.x + aimDir.x * dist,
+        eyeOrigin.y + aimDir.y * dist,
+        eyeOrigin.z + aimDir.z * dist
+      );
+      this.spawnTracer(_v1, _v2, getSniperColorScheme(this.sniperColorId).tracer);
+
+      const airshot = !this.player.grounded;
+      const grappleShot =
+        this.player.grapple.active || this.player.grapple.wasAirborneDetachTimer > 0;
+      this.mpClient?.sendFireShot(eyeOrigin, aimDir, airshot, grappleShot);
+      this.emitHud();
+      return;
+    }
+
     const shot = resolveSniperShot(
       this.player,
       eyeOrigin,
@@ -1171,14 +1800,28 @@ export class SkyhookEngine {
     this.lastTimestamp = now;
     const dt = Math.min(rawDt, 0.05);
 
-    if (this.phase === 'title' || this.phase === 'playing') {
+    this.fpsFrames += 1;
+    this.fpsAccumSec += rawDt;
+    if (this.currentFps === 0) {
+      this.currentFps = computeFpsValue(1, rawDt);
+    }
+    if (this.fpsAccumSec >= 0.4) {
+      this.currentFps = computeFpsValue(this.fpsFrames, this.fpsAccumSec);
+      this.fpsFrames = 0;
+      this.fpsAccumSec = 0;
+    }
+
+    if (this.phase === 'title' || this.phase === 'playing' || this.phase === 'ended') {
       for (let i = 0; i < this.arenaRefs.grappleRings.length; i++) {
         this.arenaRefs.grappleRings[i].rotation.z += dt * 1.25;
         this.arenaRefs.grappleRings[i].rotation.y += dt * 0.7;
       }
 
-      if (this.phase === 'title') {
+      if (this.phase === 'title' || this.phase === 'ended') {
         this.updateTitleTour(dt);
+        if (this.matchMode === 'multiplayer') {
+          this.updateRemotePlayers(dt);
+        }
       } else {
         this.updateGameplay(dt);
       }
@@ -1186,6 +1829,12 @@ export class SkyhookEngine {
       this.updateParticlesAndTracers(dt);
     } else if (this.phase === 'respawn') {
       this.updateRespawnPhase(dt);
+      if (this.matchMode === 'multiplayer') {
+        this.updateRemotePlayers(dt);
+      }
+      this.updateParticlesAndTracers(dt);
+    } else if (this.phase === 'paused' && this.matchMode === 'multiplayer') {
+      this.updateRemotePlayers(dt);
       this.updateParticlesAndTracers(dt);
     }
 
@@ -1292,7 +1941,25 @@ export class SkyhookEngine {
     // Sim-level hitstop freeze for punchy sniper kills
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      if (this.matchMode === 'multiplayer') {
+        this.updateRemotePlayers(dt);
+      }
       this.updateCameraRig(dt);
+      return;
+    }
+
+    // Spectator camera path for queued players 3-8 in multiplayer 1v1 rooms
+    if (this.matchMode === 'multiplayer' && this.mpRole === 'spectator') {
+      this.updateRemotePlayers(dt);
+      this.updateSpectatorCamera(dt);
+      this.arenaRefs.sniperViewmodel.visible = false;
+      this.arenaRefs.grappleLine.visible = false;
+      this.arenaRefs.grappleTip.visible = false;
+      this.hudSyncAccumulator += dt;
+      if (this.hudSyncAccumulator >= 0.08) {
+        this.hudSyncAccumulator = 0;
+        this.emitHud();
+      }
       return;
     }
 
@@ -1385,8 +2052,26 @@ export class SkyhookEngine {
       this.idleInspectTriggered = false;
     }
 
-    this.updateBots(dt);
-    if (this.aimAssist && this.inspectTimer <= 0) {
+    if (this.matchMode === 'singleplayer') {
+      this.updateBots(dt);
+    } else {
+      this.updateRemotePlayers(dt);
+      this.mpStateSendAccum += dt;
+      if (this.mpStateSendAccum >= 0.04) {
+        this.mpStateSendAccum = 0;
+        this.mpClient?.sendPlayerState({
+          pos: this.player.pos,
+          vel: this.player.vel,
+          yaw: this.player.yaw,
+          pitch: this.player.pitch,
+          scoped: this.player.scoped,
+          grappleActive: this.player.grapple.active,
+          grapplePoint: this.player.grapple.point,
+        });
+      }
+    }
+
+    if (this.aimAssist && this.matchMode === 'singleplayer' && this.inspectTimer <= 0) {
       const eyeOrigin: Vec3 = {
         x: this.player.pos.x,
         y: this.player.pos.y + PLAYER_EYE_HEIGHT,
@@ -1397,7 +2082,7 @@ export class SkyhookEngine {
         this.player.pitch,
         this.player.scoped,
         eyeOrigin,
-        this.bots,
+        this.getAimAssistTargets(),
         ARENA_BOXES,
         dt
       );
@@ -1413,8 +2098,8 @@ export class SkyhookEngine {
     this.updateCameraRig(dt);
     this.updateGrappleCable();
 
-    // Check player death -> open Respawn modal without ending match
-    if (getHealth(this.player) <= 0) {
+    // Check player death in singleplayer (multiplayer death is server-authoritative)
+    if (this.matchMode === 'singleplayer' && getHealth(this.player) <= 0) {
       this.handlePlayerDeath();
       return;
     }
@@ -1787,6 +2472,135 @@ export class SkyhookEngine {
     }
   }
 
+  private updateRemotePlayers(dt: number): void {
+    const posAlpha = 1 - Math.exp(-18 * dt);
+    const rotAlpha = 1 - Math.exp(-20 * dt);
+
+    for (const [id, remote] of this.remoteStates) {
+      const rig = this.remoteRigs.get(id);
+      if (!rig) continue;
+
+      if (!remote.alive) {
+        rig.hitboxGroup.visible = false;
+        rig.scopeGlint.visible = false;
+        rig.shieldAura.visible = false;
+        rig.grappleLine.visible = false;
+        rig.grappleTip.visible = false;
+        if (remote.koTimer > 0) {
+          remote.koTimer = Math.max(0, remote.koTimer - dt);
+          rig.group.rotation.x += dt * 4.5;
+          rig.group.scale.setScalar(Math.max(0.05, remote.koTimer / 0.42));
+        } else {
+          rig.group.visible = false;
+        }
+        continue;
+      }
+
+      rig.group.visible = true;
+      rig.group.rotation.x = 0;
+      rig.group.scale.setScalar(1);
+      rig.hitboxGroup.visible = this.showHitboxes;
+      rig.scopeGlint.visible = remote.scoped;
+      rig.shieldAura.visible = remote.respawnShieldTimer > 0;
+      if (rig.shieldAura.visible) {
+        rig.shieldAura.rotation.y += dt * 3.0;
+      }
+
+      if (remote.hitFlashTimer > 0) {
+        remote.hitFlashTimer = Math.max(0, remote.hitFlashTimer - dt);
+        for (const part of rig.bodyParts) {
+          const mat = part.material as THREE.MeshStandardMaterial;
+          mat.emissive.setHex(remote.hitFlashTimer > 0 ? 0xffffff : 0x000000);
+          mat.emissiveIntensity = remote.hitFlashTimer > 0 ? 0.85 : 0;
+        }
+      }
+
+      const prevX = remote.pos.x;
+      const prevZ = remote.pos.z;
+      remote.pos.lerp(remote.targetPos, posAlpha);
+      const dyaw = Math.atan2(
+        Math.sin(remote.targetYaw - remote.yaw),
+        Math.cos(remote.targetYaw - remote.yaw)
+      );
+      remote.yaw += dyaw * rotAlpha;
+      remote.pitch += (remote.targetPitch - remote.pitch) * rotAlpha;
+
+      // Articulated stride & airborne grapple pose
+      const moveSpeed = Math.hypot(remote.pos.x - prevX, remote.pos.z - prevZ) / Math.max(dt, 0.001);
+      if (remote.grappleActive || remote.pos.y > 0.35) {
+        rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, 0.35, 12, dt);
+        rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, -0.25, 12, dt);
+      } else if (moveSpeed > 0.5) {
+        remote.stridePhase += dt * Math.min(14, 5 + moveSpeed * 0.7);
+        const swing = Math.sin(remote.stridePhase) * 0.52;
+        rig.leftLeg.rotation.x = swing;
+        rig.rightLeg.rotation.x = -swing;
+      } else {
+        rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, 0, 14, dt);
+        rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, 0, 14, dt);
+      }
+
+      rig.markerMesh.rotation.y += dt * 2.4;
+      rig.group.position.copy(remote.pos);
+      rig.group.rotation.y = remote.yaw;
+      rig.upperBody.rotation.x = remote.pitch * 0.65;
+
+      if (remote.grappleActive && remote.grapplePoint) {
+        _v1.set(remote.pos.x, remote.pos.y + 1.25, remote.pos.z);
+        _v2.set(remote.grapplePoint.x, remote.grapplePoint.y, remote.grapplePoint.z);
+        const dist = _v1.distanceTo(_v2);
+        if (dist > 0.3) {
+          rig.grappleLine.visible = true;
+          rig.grappleLine.position.copy(_v1).lerp(_v2, 0.5);
+          _v3.copy(_v2).sub(_v1).normalize();
+          rig.grappleLine.quaternion.setFromUnitVectors(_up, _v3);
+          rig.grappleLine.scale.set(1, dist, 1);
+          rig.grappleTip.visible = true;
+          rig.grappleTip.position.copy(_v2);
+          rig.grappleTip.quaternion.setFromUnitVectors(_up, _v3);
+        } else {
+          rig.grappleLine.visible = false;
+          rig.grappleTip.visible = false;
+        }
+      } else {
+        rig.grappleLine.visible = false;
+        rig.grappleTip.visible = false;
+      }
+    }
+  }
+
+  private getSpectatedDuelist(): RemoteInterpolatedPlayer | null {
+    const list = Array.from(this.remoteStates.values());
+    if (list.length === 0) return null;
+    const aliveList = list.filter((p) => p.alive);
+    const pool = aliveList.length > 0 ? aliveList : list;
+    return pool[this.mpSpectatorIndex % pool.length];
+  }
+
+  private updateSpectatorCamera(dt: number): void {
+    const target = this.getSpectatedDuelist();
+    if (!target) {
+      this.updateTitleTour(dt);
+      return;
+    }
+    const backX = Math.sin(target.yaw) * 4.2;
+    const backZ = Math.cos(target.yaw) * 4.2;
+    _v1.set(
+      THREE.MathUtils.clamp(target.pos.x + backX, -ARENA_HALF_SIZE + 2, ARENA_HALF_SIZE - 2),
+      target.pos.y + 2.8,
+      THREE.MathUtils.clamp(target.pos.z + backZ, -ARENA_HALF_SIZE + 2, ARENA_HALF_SIZE - 2)
+    );
+    this.camera.position.lerp(_v1, 1 - Math.exp(-10 * dt));
+    _v2.set(
+      target.pos.x - Math.sin(target.yaw) * 6,
+      target.pos.y + 1.5 + Math.sin(target.pitch) * 4,
+      target.pos.z - Math.cos(target.yaw) * 6
+    );
+    this.camera.lookAt(_v2);
+    this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 76, 8, dt);
+    this.camera.updateProjectionMatrix();
+  }
+
   private pointInsideAnyBox(x: number, y: number, z: number): boolean {
     for (let i = 0; i < ARENA_BOXES.length; i++) {
       const b = ARENA_BOXES[i];
@@ -1863,6 +2677,91 @@ export class SkyhookEngine {
       this.player.vel.z
     );
 
+    let duelOpponentName = '';
+    let duelOpponentKills = 0;
+    let duelOpponentHp = MAX_HEALTH;
+    let duelOpponentMaxHp = MAX_HEALTH;
+    let duelKillLimit = DUEL_KILL_LIMIT;
+    let duelTimeRemaining = DUEL_DURATION_SEC;
+    let duelWinnerId: string | null = null;
+    let duelWinnerName = '';
+    let duelWinReason: 'kills' | 'timer' | 'forfeit' | null = null;
+    let duelIsWinner: boolean | null = null;
+    let spectatorTargetName = '';
+    let multiplayerMode: '1v1' | 'tdm' | 'ffa' = '1v1';
+    let localTeam: TeamId | null = null;
+    let blueTeamKills = 0;
+    let redTeamKills = 0;
+
+    if (this.matchMode === 'multiplayer' && this.mpRoom) {
+      multiplayerMode = this.mpRoom.mode;
+      duelKillLimit = this.mpRoom.killLimit;
+      duelTimeRemaining = this.mpRoom.timeRemainingSec;
+      duelWinnerId = this.mpRoom.winnerId;
+      duelWinReason = this.mpRoom.winReason;
+      blueTeamKills = this.mpRoom.blueScore;
+      redTeamKills = this.mpRoom.redScore;
+      const localSummary = this.mpRoom.players.find((p) => p.id === this.mpLocalPlayerId);
+      localTeam = localSummary?.team ?? null;
+
+      if (this.mpRoom.mode === 'tdm') {
+        duelOpponentName = localTeam === 'red' ? 'Blue Squad' : 'Red Squad';
+        duelOpponentKills = localTeam === 'red' ? blueTeamKills : redTeamKills;
+        if (this.mpRoom.winnerTeam) {
+          duelWinnerName =
+            this.mpRoom.winnerTeam === 'blue' ? 'Blue Squad' : 'Red Squad';
+          duelIsWinner = localTeam ? localTeam === this.mpRoom.winnerTeam : null;
+        } else if (this.mpRoom.status === 'ended') {
+          duelIsWinner = null;
+        }
+      } else {
+        if (duelWinnerId) {
+          duelWinnerName =
+            this.mpRoom.players.find((p) => p.id === duelWinnerId)?.name ?? '';
+          duelIsWinner = duelWinnerId === this.mpLocalPlayerId;
+        } else if (this.mpRoom.status === 'ended') {
+          duelIsWinner = null;
+        }
+      }
+
+      if (this.mpRole === 'spectator') {
+        const duelists = this.mpRoom.players.filter((p) => p.role === 'duelist');
+        const d0 = duelists[0];
+        const d1 = duelists[1];
+        if (d0) {
+          this.eliminations = d0.kills;
+        }
+        if (d1) {
+          duelOpponentName = d1.name;
+          duelOpponentKills = d1.kills;
+          duelOpponentHp = d1.hp;
+          duelOpponentMaxHp = d1.maxHp;
+        }
+        spectatorTargetName = this.getSpectatedDuelist()?.name ?? '';
+      } else if (this.mpRoom.mode === 'ffa') {
+        const rivals = this.mpRoom.players
+          .filter((p) => p.id !== this.mpLocalPlayerId && p.role === 'duelist')
+          .sort((a, b) => b.kills - a.kills);
+        const topRival = rivals[0];
+        if (topRival) {
+          duelOpponentName = topRival.name;
+          duelOpponentKills = topRival.kills;
+          duelOpponentHp = topRival.hp;
+          duelOpponentMaxHp = topRival.maxHp;
+        }
+      } else if (this.mpRoom.mode === '1v1') {
+        const opp = this.mpRoom.players.find(
+          (p) => p.role === 'duelist' && p.id !== this.mpLocalPlayerId
+        );
+        if (opp) {
+          duelOpponentName = opp.name;
+          duelOpponentKills = opp.kills;
+          duelOpponentHp = opp.hp;
+          duelOpponentMaxHp = opp.maxHp;
+        }
+      }
+    }
+
     this.onHudUpdate({
       phase: this.phase,
       hp: getHealth(this.player),
@@ -1897,7 +2796,7 @@ export class SkyhookEngine {
       sensitivity: this.sensitivity,
       toggleSniper: this.toggleSniper,
       showHitboxes: this.showHitboxes,
-      aimAssist: this.aimAssist,
+      aimAssist: this.matchMode === 'multiplayer' ? false : this.aimAssist,
       controls: { ...this.controls },
       respawnCooldown: Math.round(this.respawnTimer * 10) / 10,
       respawnShieldTimer: Math.round(this.respawnShieldTimer * 100) / 100,
@@ -1907,6 +2806,30 @@ export class SkyhookEngine {
       inspecting: this.inspectTimer > 0,
       killFeed: this.killFeed.map((entry) => ({ ...entry })),
       sniperColorId: this.sniperColorId,
+      mapColorId: this.mapColorId,
+      matchMode: this.matchMode,
+      multiplayerMode,
+      multiplayerRole: this.mpRole,
+      localTeam,
+      blueTeamKills,
+      redTeamKills,
+      duelRoomCode: this.mpRoom?.code ?? '',
+      duelOpponentName,
+      duelOpponentKills,
+      duelOpponentHp,
+      duelOpponentMaxHp,
+      duelKillLimit,
+      duelTimeRemaining,
+      duelWinnerId,
+      duelWinnerName,
+      duelWinReason,
+      duelIsWinner,
+      spectatorTargetName,
+      fps: this.currentFps || 60,
+      pingMs:
+        this.matchMode === 'multiplayer'
+          ? (this.mpClient?.getPingMs() ?? null)
+          : null,
     });
   }
 
