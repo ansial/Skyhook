@@ -8,6 +8,7 @@ import {
 import { TitleScreen } from './components/TitleScreen';
 import { SkyhookEngine } from './game/engine';
 import { DEFAULT_CONTROL_BINDINGS, DEFAULT_SOUND_SETTINGS } from './game/controls';
+import { LanguageProvider } from './game/LanguageContext';
 import { MultiplayerClient } from './game/multiplayerClient';
 import {
   DUEL_DURATION_SEC,
@@ -315,8 +316,17 @@ export default function App() {
     }
   }, [clearInviteFromUrl]);
 
+  const handleReturnToTitle = useCallback(() => {
+    if (hudRef.current.matchMode === 'multiplayer') {
+      handleLeaveRoom();
+    } else {
+      engineRef.current?.returnToTitle();
+    }
+  }, [handleLeaveRoom]);
+
   return (
-    <main className="relative w-full h-full overflow-hidden bg-slate-950">
+    <LanguageProvider>
+      <main className="relative w-full h-full overflow-hidden bg-slate-950">
       {/* Dedicated isolated WebGL mount container */}
       <div
         ref={mountRef}
@@ -421,7 +431,7 @@ export default function App() {
           onResetControls={() => engineRef.current?.resetControls()}
           onResume={() => engineRef.current?.resumeMatch()}
           onRestart={() => engineRef.current?.startMatch()}
-          onTitle={handleLeaveRoom}
+          onTitle={handleReturnToTitle}
         />
       )}
 
@@ -429,13 +439,7 @@ export default function App() {
         <RespawnModal
           hud={hud}
           onRespawn={() => engineRef.current?.respawnPlayer()}
-          onTitle={() => {
-            if (hud.matchMode === 'multiplayer') {
-              handleLeaveRoom();
-            } else {
-              engineRef.current?.returnToTitle();
-            }
-          }}
+          onTitle={handleReturnToTitle}
         />
       )}
 
@@ -449,5 +453,6 @@ export default function App() {
         />
       )}
     </main>
+  </LanguageProvider>
   );
 }

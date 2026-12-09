@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { formatControlCode } from '../game/controls';
+import { useLanguage } from '../game/LanguageContext';
 import { HudSnapshot } from '../game/types';
 
 interface GameHudProps {
@@ -23,6 +24,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onRestart,
   onToggleMute,
 }) => {
+  const { t } = useLanguage();
   const [ghostHp, setGhostHp] = useState(hud.hp);
   const ghostTimerRef = useRef<number | null>(null);
 
@@ -318,7 +320,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           >
             <div>
               <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
-                Kills
+                {t('hud_kills')}
               </div>
               <div className="font-display text-3xl font-extrabold leading-none text-white font-mono-hud mt-0.5">
                 <span data-testid="hud-eliminations">{hud.eliminations}</span>
@@ -327,7 +329,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
             <div className="border-l border-slate-700/75 pl-4">
               <div className="text-[11px] font-bold tracking-widest uppercase text-slate-300">
-                Time
+                {t('hud_time')}
               </div>
               <div className="font-mono-hud text-xl font-bold leading-none text-slate-100 mt-1">
                 {formatTime(hud.elapsedSeconds)}
@@ -435,6 +437,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         <button
           type="button"
           tabIndex={-1}
+          data-testid="hud-pause-button"
           aria-label={`Pause match (${formatControlCode(hud.controls.pause)})`}
           onClick={(e) => {
             e.currentTarget.blur();
@@ -550,7 +553,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               />
             </svg>
             <span className="text-[9px] sm:text-[11px] font-bold tracking-wider sm:tracking-widest uppercase text-slate-200">
-              Vitality
+              {t('hud_vitality')}
             </span>
             {hud.respawnShieldTimer > 0 && (
               <span

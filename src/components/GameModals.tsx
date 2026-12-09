@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { Globe } from 'lucide-react';
+import { useLanguage } from '../game/LanguageContext';
 import {
   CONTROL_ACTION_LIST,
   formatControlCode,
@@ -71,6 +73,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onRestart,
   onTitle,
 }) => {
+  const { lang, setLang, t, languages } = useLanguage();
   const [activeTab, setActiveTab] = useState<PauseTab>('gameplay');
   const [listeningAction, setListeningAction] = useState<ControlAction | null>(null);
   const colorScheme = getSniperColorScheme(sniperColorId);
@@ -137,7 +140,10 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   }, [listeningAction, onRebindControl]);
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 md:p-6">
+    <div
+      data-testid="pause-modal"
+      className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 md:p-6"
+    >
       <div
         role="dialog"
         aria-modal="true"
@@ -149,7 +155,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             id="pause-title"
             className="font-display text-4xl font-extrabold tracking-wide text-white uppercase"
           >
-            {matchMode === 'multiplayer' ? 'Settings' : 'Match Paused'}
+            {matchMode === 'multiplayer' ? t('pause_settings') : t('pause_title')}
           </h2>
           <span className="text-xs font-mono-hud text-slate-400 whitespace-nowrap shrink-0">
             {matchMode === 'multiplayer'
@@ -179,7 +185,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
             }`}
           >
-            Gameplay
+            {t('tab_gameplay')}
           </button>
 
           <button
@@ -197,7 +203,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
             }`}
           >
-            Sound
+            {t('tab_sound')}
           </button>
 
           <button
@@ -212,7 +218,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
             }`}
           >
-            Controls
+            {t('tab_controls')}
           </button>
         </div>
 
@@ -226,7 +232,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                   htmlFor="sensitivity-slider"
                   className="text-xs font-bold tracking-widest uppercase text-sky-300"
                 >
-                  Mouse Sensitivity
+                  {t('pause_sensitivity')}
                 </label>
                 <span
                   className="font-mono-hud text-sm font-bold text-white tabular-nums"
@@ -263,12 +269,12 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             >
               <div className="text-left">
                 <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
-                  Toggle Sniper
+                  {t('pause_toggle_sniper')}
                 </div>
                 <div className="text-xs font-semibold text-white">
                   {toggleSniper
-                    ? 'Toggle Mode · Press once to stay scoped'
-                    : 'Hold Mode · Hold input to stay scoped'}
+                    ? t('pause_toggle_sniper_toggle')
+                    : t('pause_toggle_sniper_hold')}
                 </div>
               </div>
               <span
@@ -293,12 +299,12 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             >
               <div className="text-left">
                 <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
-                  Toggle Hitbox
+                  {t('pause_toggle_hitbox')}
                 </div>
                 <div className="text-xs font-semibold text-white">
                   {showHitboxes
-                    ? 'Visible · Head & body wireframes shown'
-                    : 'Hidden · Show 3D bot hitboxes'}
+                    ? t('pause_toggle_hitbox_visible')
+                    : t('pause_toggle_hitbox_hidden')}
                 </div>
               </div>
               <span
@@ -331,14 +337,14 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             >
               <div className="text-left">
                 <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
-                  Toggle Aim Assist
+                  {t('pause_toggle_aimassist')}
                 </div>
                 <div className="text-xs font-semibold text-white">
                   {matchMode === 'multiplayer'
                     ? 'Deactivated in Multiplayer · Raw mouse aim enforced'
                     : aimAssist
-                      ? 'Active · Target slowdown & subtle tracking'
-                      : 'Off · Raw unassisted mouse aim'}
+                      ? t('pause_toggle_aimassist_on')
+                      : t('pause_toggle_aimassist_off')}
                 </div>
               </div>
               <span
@@ -363,7 +369,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             >
               <div className="text-left">
                 <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
-                  Sniper Color
+                  {t('pause_sniper_color')}
                 </div>
                 <div
                   className="font-display text-lg font-bold tracking-wide text-white uppercase"
@@ -392,7 +398,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 className="flex-1 text-left cursor-pointer group"
               >
                 <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300 group-hover:text-amber-300 transition-colors">
-                  Change Map Color
+                  {t('pause_map_color')}
                 </div>
                 <div
                   className="font-display text-lg font-bold tracking-wide text-white uppercase leading-tight"
@@ -428,6 +434,37 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 ))}
               </div>
             </div>
+
+            {/* Game Language Option */}
+            <div className="w-full flex flex-col gap-2 bg-slate-950/80 border border-slate-700 rounded-md p-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-widest uppercase text-sky-300">
+                  <Globe className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{t('pause_language')}</span>
+                </div>
+                <span className="font-mono-hud text-xs font-bold text-amber-400">
+                  {languages.find((l) => l.id === lang)?.name}
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5" role="group" aria-label={t('select_language')}>
+                {languages.map((l) => (
+                  <button
+                    key={l.id}
+                    type="button"
+                    data-testid={`pause-lang-${l.id}`}
+                    onClick={() => setLang(l.id)}
+                    className={`py-1.5 text-xs font-mono-hud font-bold uppercase rounded border transition-colors cursor-pointer text-center ${
+                      lang === l.id
+                        ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-sm'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800'
+                    }`}
+                    title={l.name}
+                  >
+                    {l.flag}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 
@@ -442,7 +479,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                     htmlFor="sound-master-slider"
                     className="text-xs font-bold tracking-widest uppercase text-sky-300"
                   >
-                    Master Sound
+                    {t('sound_master')}
                   </label>
                   <span
                     className="font-mono-hud text-sm font-bold text-white tabular-nums"
@@ -472,7 +509,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                     htmlFor="sound-sniper-slider"
                     className="text-xs font-bold tracking-widest uppercase text-sky-300"
                   >
-                    Sniper Sound
+                    {t('sound_sniper')}
                   </label>
                   <span
                     className="font-mono-hud text-sm font-bold text-white tabular-nums"
@@ -502,7 +539,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                     htmlFor="sound-game-slider"
                     className="text-xs font-bold tracking-widest uppercase text-sky-300"
                   >
-                    In-Game Sound
+                    {t('sound_game')}
                   </label>
                   <span
                     className="font-mono-hud text-sm font-bold text-white tabular-nums"
@@ -534,7 +571,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               className="w-full flex items-center justify-between bg-slate-950/80 hover:bg-slate-800/90 border border-slate-700 rounded-md px-4 py-2.5 transition-colors cursor-pointer"
             >
               <span className="text-xs font-bold tracking-widest uppercase text-slate-300">
-                Quick Mute (M)
+                {muted ? t('sound_unmute') : t('sound_mute')}
               </span>
               <span
                 className={`px-3 py-1 rounded text-xs font-mono-hud font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
@@ -618,7 +655,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 }}
                 className="py-1.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded border border-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Reset Defaults
+                {t('btn_reset_controls')}
               </button>
             </div>
           </div>
@@ -627,10 +664,11 @@ export const PauseModal: React.FC<PauseModalProps> = ({
         <div className="flex flex-col gap-2.5">
           <button
             type="button"
+            data-testid="pause-resume-button"
             onClick={onResume}
             className="w-full py-3 px-4 bg-amber-500 hover:bg-amber-400 text-slate-950 font-display text-xl font-bold tracking-wider uppercase rounded-md transition-colors cursor-pointer"
           >
-            Resume
+            {t('btn_resume')}
           </button>
           {matchMode === 'multiplayer' ? (
             <button
@@ -638,23 +676,25 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               onClick={onTitle}
               className="w-full py-2.5 px-4 bg-slate-800/80 hover:bg-slate-800 text-rose-300 font-display text-lg font-bold tracking-wider uppercase rounded-md border border-slate-700 transition-colors cursor-pointer"
             >
-              Leave Room
+              {t('btn_leave_room')}
             </button>
           ) : (
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
+                data-testid="pause-restart-button"
                 onClick={onRestart}
                 className="py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-100 font-display text-lg font-bold tracking-wider uppercase rounded-md border border-slate-600 transition-colors cursor-pointer"
               >
-                Restart Match
+                {t('btn_restart')}
               </button>
               <button
                 type="button"
+                data-testid="pause-return-title-button"
                 onClick={onTitle}
                 className="py-2.5 px-4 bg-slate-800/60 hover:bg-slate-800 text-slate-300 font-display text-lg font-bold tracking-wider uppercase rounded-md border border-slate-700 transition-colors cursor-pointer"
               >
-                Return to Title
+                {t('btn_return_title')}
               </button>
             </div>
           )}
@@ -675,6 +715,7 @@ export const RespawnModal: React.FC<RespawnModalProps> = ({
   onRespawn,
   onTitle,
 }) => {
+  const { t } = useLanguage();
   const accuracy =
     hud.shotsFired > 0 ? Math.round((hud.shotsHit / hud.shotsFired) * 100) : 0;
   const isMultiplayer = hud.matchMode === 'multiplayer';
@@ -699,7 +740,7 @@ export const RespawnModal: React.FC<RespawnModalProps> = ({
         className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-lg p-8 shadow-2xl animate-hud-pop"
       >
         <div className="text-xs font-bold tracking-widest uppercase mb-1 text-red-400">
-          Eliminated
+          {t('respawn_eliminated')}
         </div>
         <h2
           id="respawn-title"
@@ -735,7 +776,7 @@ export const RespawnModal: React.FC<RespawnModalProps> = ({
         <div className="grid grid-cols-3 gap-4 mb-7">
           <div className="bg-slate-950/80 border border-slate-800 rounded-md p-3.5">
             <div className="text-[11px] uppercase tracking-wider text-slate-400">
-              Kills
+              {t('hud_kills')}
             </div>
             <div className="font-mono-hud text-2xl font-bold text-white mt-1">
               {hud.eliminations}
@@ -743,7 +784,7 @@ export const RespawnModal: React.FC<RespawnModalProps> = ({
           </div>
           <div className="bg-slate-950/80 border border-slate-800 rounded-md p-3.5">
             <div className="text-[11px] uppercase tracking-wider text-slate-400">
-              Headshots
+              {t('results_headshots')}
             </div>
             <div className="font-mono-hud text-2xl font-bold text-amber-400 mt-1">
               {hud.headshots}
@@ -751,7 +792,7 @@ export const RespawnModal: React.FC<RespawnModalProps> = ({
           </div>
           <div className="bg-slate-950/80 border border-slate-800 rounded-md p-3.5">
             <div className="text-[11px] uppercase tracking-wider text-slate-400">
-              Accuracy
+              {t('results_accuracy')}
             </div>
             <div className="font-mono-hud text-2xl font-bold text-sky-300 mt-1">
               {accuracy}%
@@ -779,7 +820,7 @@ export const RespawnModal: React.FC<RespawnModalProps> = ({
                   : 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed'
               }`}
             >
-              {respawnReady ? 'Respawn' : `Respawn (${hud.respawnCooldown.toFixed(1)}s)`}
+              {respawnReady ? t('btn_respawn') : t('respawn_in', { s: hud.respawnCooldown.toFixed(1) })}
             </button>
           )}
           <button
@@ -787,7 +828,7 @@ export const RespawnModal: React.FC<RespawnModalProps> = ({
             onClick={onTitle}
             className="py-3.5 px-5 bg-slate-800 hover:bg-slate-700 text-slate-100 font-display text-xl font-bold tracking-wider uppercase rounded-md border border-slate-600 transition-colors cursor-pointer"
           >
-            {isMultiplayer ? 'Leave Room' : 'Title'}
+            {isMultiplayer ? t('btn_leave_room') : t('btn_title')}
           </button>
         </div>
       </div>
