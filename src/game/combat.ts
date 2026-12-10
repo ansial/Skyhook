@@ -1,3 +1,4 @@
+import { CHARACTER_SCALE } from './arenaData.ts';
 import { getLookDirection, raycastBoxes } from './physics.ts';
 import type { ArenaBox, BotEntity, PlayerState, Vec3 } from './types.ts';
 
@@ -8,20 +9,26 @@ export const SNIPER_BOLT_TIME = 0.72;
 export const SNIPER_RELOAD_TIME = 3.5;
 export const SNIPER_MAX_RANGE = 220;
 
-export const BOT_HEAD_CENTER_Y = 1.62;
-export const BOT_HEAD_RADIUS = 0.36;
-export const BOT_BODY_RADIUS = 0.56;
-export const BOT_BODY_HEIGHT = 1.55;
+export const BOT_HEAD_CENTER_Y = 1.62 * CHARACTER_SCALE;
+export const BOT_HEAD_RADIUS = 0.36 * CHARACTER_SCALE;
+export const BOT_BODY_RADIUS = 0.56 * CHARACTER_SCALE;
+export const BOT_BODY_HEIGHT = 1.55 * CHARACTER_SCALE;
 
 export function getTargetHitboxDimensions(
   crouching = false,
   sliding = false
 ): { headCenterY: number; bodyHeight: number } {
   if (sliding) {
-    return { headCenterY: 0.82, bodyHeight: 0.8 };
+    return {
+      headCenterY: 0.82 * CHARACTER_SCALE,
+      bodyHeight: 0.8 * CHARACTER_SCALE,
+    };
   }
   if (crouching) {
-    return { headCenterY: 1.05, bodyHeight: 1.02 };
+    return {
+      headCenterY: 1.05 * CHARACTER_SCALE,
+      bodyHeight: 1.02 * CHARACTER_SCALE,
+    };
   }
   return { headCenterY: BOT_HEAD_CENTER_Y, bodyHeight: BOT_BODY_HEIGHT };
 }
@@ -447,7 +454,7 @@ export function computeAimAssistStep(
     const bot = bots[i];
     if (!bot.alive) continue;
 
-    const targetY = bot.pos.y + (scoped ? BOT_HEAD_CENTER_Y : 1.35);
+    const targetY = bot.pos.y + (scoped ? BOT_HEAD_CENTER_Y : 1.35 * CHARACTER_SCALE);
     const tx = bot.pos.x - eyeOrigin.x;
     const ty = targetY - eyeOrigin.y;
     const tz = bot.pos.z - eyeOrigin.z;
@@ -510,7 +517,11 @@ export function checkBotAimLineOfSight(
   boxes: ArenaBox[],
   maxRange = BOT_AIM_MAX_RANGE
 ): BotAimCheck {
-  const botEye: Vec3 = { x: botPos.x, y: botPos.y + 1.55, z: botPos.z };
+  const botEye: Vec3 = {
+    x: botPos.x,
+    y: botPos.y + 1.55 * CHARACTER_SCALE,
+    z: botPos.z,
+  };
   const dx = playerEye.x - botEye.x;
   const dy = playerEye.y - botEye.y;
   const dz = playerEye.z - botEye.z;

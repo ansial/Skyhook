@@ -5,7 +5,7 @@ const CUSTOM_SFX_URLS = {
   firing: '/assets/aistudio/firing_sfx_ba77314b.MP3',
   grapple: '/assets/aistudio/grappling_hook_sfx_d86420e1.MP3',
   onHit: '/assets/aistudio/on_hit_sfx_42969ef0.MP3',
-  reload: '/assets/aistudio/reload_6c57ceda.MP3',
+  reload: '/assets/aistudio/sniper_reload_46152bf3.MP3',
   scopeIn: '/assets/aistudio/scope_in_cdb0f0a4.MP3',
   playerHurt: '/assets/aistudio/player_hurt_0f05a2f7.MP3',
   shieldBlock: '/assets/aistudio/shield_block_58bb4485.MP3',

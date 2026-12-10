@@ -3,6 +3,7 @@ import {
   ARENA_BOXES,
   ARENA_HALF_SIZE,
   ARENA_RAMPS,
+  CHARACTER_SCALE,
   GRAPPLE_POINTS,
 } from './arenaData';
 import {
@@ -1058,6 +1059,9 @@ export function createBotRig(
   isSoftwareGl: boolean
 ): BotVisualRig {
   const group = new THREE.Group();
+  const visualRoot = new THREE.Group();
+  visualRoot.scale.setScalar(CHARACTER_SCALE);
+  group.add(visualRoot);
   const bodyParts: THREE.Mesh[] = [];
 
   const palette =
@@ -1089,38 +1093,38 @@ export function createBotRig(
   const legs = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 0.72, 8), armorMat);
   legs.position.y = 0.38;
   legs.castShadow = !isSoftwareGl;
-  group.add(legs);
+  visualRoot.add(legs);
   bodyParts.push(legs);
 
   // 2. Armored chest torso
   const torso = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.68, 0.48), armorMat);
   torso.position.y = 1.04;
   torso.castShadow = !isSoftwareGl;
-  group.add(torso);
+  visualRoot.add(torso);
   bodyParts.push(torso);
 
   // 3. Shoulder pauldrons
   const shoulders = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.2, 0.44), trimMat);
   shoulders.position.y = 1.28;
   shoulders.castShadow = !isSoftwareGl;
-  group.add(shoulders);
+  visualRoot.add(shoulders);
   bodyParts.push(shoulders);
 
   // 4. Head helmet + glowing headshot visor
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), armorMat);
   head.position.y = 1.62;
   head.castShadow = !isSoftwareGl;
-  group.add(head);
+  visualRoot.add(head);
   bodyParts.push(head);
 
   const visorMesh = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.16, 0.12), visorMat);
   visorMesh.position.set(0, 1.64, 0.18);
-  group.add(visorMesh);
+  visualRoot.add(visorMesh);
 
   // 5. Bot weapon barrel
   const rifle = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.75), trimMat);
   rifle.position.set(0.36, 1.08, 0.34);
-  group.add(rifle);
+  visualRoot.add(rifle);
   bodyParts.push(rifle);
 
   // Soft radial contact shadow disc grounded at y = 0.02
@@ -1135,9 +1139,9 @@ export function createBotRig(
   );
   shadowDisc.rotation.x = -Math.PI / 2;
   shadowDisc.position.y = 0.025;
-  group.add(shadowDisc);
+  visualRoot.add(shadowDisc);
 
-  // Telegraph sniper laser beam (points from rifle forward along +Z)
+  // Telegraph sniper laser beam (kept at 1:1 world scale on group so beam length matches distance)
   const beamGeo = new THREE.CylinderGeometry(0.025, 0.025, 1, 6);
   beamGeo.rotateX(Math.PI / 2);
   beamGeo.translate(0, 0, 0.5);
@@ -1149,7 +1153,7 @@ export function createBotRig(
       opacity: 0.75,
     })
   );
-  telegraphBeam.position.set(0, 1.5, 0.2);
+  telegraphBeam.position.set(0, 1.5 * CHARACTER_SCALE, 0.2 * CHARACTER_SCALE);
   telegraphBeam.visible = false;
   group.add(telegraphBeam);
 
@@ -1355,6 +1359,7 @@ export function createRemotePlayerRig(
     bodyRoot.add(legGroup);
   };
   const bodyRoot = new THREE.Group();
+  bodyRoot.scale.setScalar(CHARACTER_SCALE);
   group.add(bodyRoot);
   buildLeg(leftLeg, -1);
   buildLeg(rightLeg, 1);
@@ -1579,6 +1584,7 @@ export function createRemotePlayerRig(
   );
   shadowDisc.rotation.x = -Math.PI / 2;
   shadowDisc.position.y = 0.025;
+  shadowDisc.scale.setScalar(CHARACTER_SCALE);
   group.add(shadowDisc);
 
   // 1-to-1 Combat Hitbox Wireframes

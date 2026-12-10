@@ -4,9 +4,12 @@ import {
   ARENA_BOXES,
   ARENA_RAMPS,
   BOT_SPAWNS,
+  CHARACTER_SCALE,
   GRAPPLE_POINTS,
   PLAYER_CROUCH_EYE_HEIGHT,
   PLAYER_EYE_HEIGHT,
+  PLAYER_HEIGHT,
+  PLAYER_RADIUS,
   PLAYER_SLIDE_EYE_HEIGHT,
   PLAYER_SPAWN,
 } from './arenaData';
@@ -22,10 +25,15 @@ import {
 import {
   applyDamageWithShield,
   BOT_AIM_MAX_RANGE,
+  BOT_BODY_HEIGHT,
+  BOT_BODY_RADIUS,
+  BOT_HEAD_CENTER_Y,
+  BOT_HEAD_RADIUS,
   checkBotAimLineOfSight,
   computeAimAssistStep,
   damageEntity,
   getHealth,
+  getTargetHitboxDimensions,
   MAX_HEALTH,
   regenHalfMissingHealth,
   RESPAWN_SHIELD_DURATION,
@@ -159,7 +167,7 @@ test('Space jumps when grounded and activates grapple hook when airborne', () =>
   }
 
   player.yaw = 0;
-  player.pitch = Math.atan2(20 - (player.pos.y + 1.75), 56 - 26);
+  player.pitch = Math.atan2(20 - (player.pos.y + PLAYER_EYE_HEIGHT), 56 - 26);
 
   const grappleInput = emptyInput();
   grappleInput.jumpJustPressed = true;
@@ -218,8 +226,13 @@ test('200 HP bit storage: bodyshots deal 100, headshots deal 200, kills regen ha
   player.ammo = 3;
   player.scoped = true;
   player.vel = { x: 0, y: 0, z: 0 };
-  const headBot = makeTestBot('test-head-bot', 0, 10 + 1.75 - 1.62, 0);
-  const eye = { x: player.pos.x, y: player.pos.y + 1.75, z: player.pos.z };
+  const headBot = makeTestBot(
+    'test-head-bot',
+    0,
+    10 + PLAYER_EYE_HEIGHT - BOT_HEAD_CENTER_Y,
+    0
+  );
+  const eye = { x: player.pos.x, y: player.pos.y + PLAYER_EYE_HEIGHT, z: player.pos.z };
   const dir = getLookDirection(player.yaw, player.pitch);
   const headShot = resolveSniperShot(player, eye, dir, [headBot], ARENA_BOXES);
 
@@ -237,7 +250,12 @@ test('200 HP bit storage: bodyshots deal 100, headshots deal 200, kills regen ha
 
   // Bodyshot deals 100 damage (leaves 100 of 200 HP, consumes 1 round -> 9 remaining)
   tickWeaponAndVitals(player, 1.0);
-  const bodyBot = makeTestBot('body-bot', 0, 10 + 1.75 - 0.8, -15);
+  const bodyBot = makeTestBot(
+    'body-bot',
+    0,
+    10 + PLAYER_EYE_HEIGHT - BOT_BODY_HEIGHT * 0.5,
+    -15
+  );
   const bodyShot = resolveSniperShot(player, eye, dir, [bodyBot], ARENA_BOXES);
   assert.equal(bodyShot.fired, true);
   assert.equal(bodyShot.headshot, false);
@@ -271,7 +289,7 @@ test('10-round mag reload completes in 3.5s, blocks shooting while reloading, an
   assert.equal(player.reloading, true, 'Reload should still be in progress at 2.0s');
 
   // Cannot shoot while reloading
-  const blockedEye = { x: player.pos.x, y: player.pos.y + 1.75, z: player.pos.z };
+  const blockedEye = { x: player.pos.x, y: player.pos.y + PLAYER_EYE_HEIGHT, z: player.pos.z };
   const blockedDir = getLookDirection(player.yaw, player.pitch);
   const blockedShot = resolveSniperShot(player, blockedEye, blockedDir, [], []);
   assert.equal(blockedShot.fired, false, 'Player cannot shoot while reloading');
@@ -313,6 +331,7 @@ test('controls rebinding swaps conflicting keys and formats input labels cleanly
   assert.equal(formatControlCode('Mouse0'), 'MB1');
   assert.equal(formatControlCode('Mouse2'), 'MB2');
   assert.equal(formatControlCode('ShiftLeft'), 'L-Shift');
+  assert.equal(DEFAULT_CONTROL_BINDINGS.crouchSlide, 'ShiftLeft');
 
   // Rebind inspect from KeyT to KeyR (currently bound to reload) -> swaps cleanly
   const rebound = rebindControl(DEFAULT_CONTROL_BINDINGS, 'inspect', 'KeyR');
@@ -331,10 +350,16 @@ test('sound mix calculates master, sniper, and in-game volumes cleanly', () => {
 test('always-on bullet magnetism catches near-misses, respects wide misses, and obeys wall occlusion', () => {
   const player = createInitialPlayer(PLAYER_SPAWN);
   player.pos = { x: 0, y: 10, z: 25 };
-  const eye = { x: 0, y: 10 + 1.75, z: 25 };
+  const eye = { x: 0, y: 10 + PLAYER_EYE_HEIGHT, z: 25 };
 
-  // 1. Near-miss body shot (~0.72m off torso center, outside 0.56m strict cylinder)
-  const nearBodyBot = makeTestBot('mag-body', 0.72, 10 + 1.75 - 0.85, 0);
+  // 1. Near-miss body shot (just outside strict BOT_BODY_RADIUS cylinder)
+  const nearBodyOffset = BOT_BODY_RADIUS + 0.16;
+  const nearBodyBot = makeTestBot(
+    'mag-body',
+    nearBodyOffset,
+    10 + PLAYER_EYE_HEIGHT - BOT_BODY_HEIGHT * 0.55,
+    0
+  );
   const straightDir = getLookDirection(0, 0);
   const nearBodyShot = resolveSniperShot(player, eye, straightDir, [nearBodyBot], []);
   assert.equal(nearBodyShot.fired, true);
@@ -343,18 +368,28 @@ test('always-on bullet magnetism catches near-misses, respects wide misses, and 
   assert.equal(nearBodyShot.damage, SNIPER_BODY_DAMAGE);
   assert.ok(Math.abs(nearBodyShot.endPoint.x - nearBodyBot.pos.x) < 0.05);
 
-  // 2. Near-miss headshot (~0.45m off head center, outside 0.36m strict sphere)
+  // 2. Near-miss headshot (just outside strict BOT_HEAD_RADIUS sphere)
   tickWeaponAndVitals(player, 1.0);
-  const nearHeadBot = makeTestBot('mag-head', 0.45, 10 + 1.75 - 1.62, 0);
+  const nearHeadBot = makeTestBot(
+    'mag-head',
+    BOT_HEAD_RADIUS + 0.09,
+    10 + PLAYER_EYE_HEIGHT - BOT_HEAD_CENTER_Y,
+    0
+  );
   const nearHeadShot = resolveSniperShot(player, eye, straightDir, [nearHeadBot], []);
   assert.equal(nearHeadShot.fired, true);
   assert.equal(nearHeadShot.hitBotId, 'mag-head');
   assert.equal(nearHeadShot.headshot, true);
   assert.equal(nearHeadShot.damage, SNIPER_HEAD_DAMAGE);
 
-  // 3. Wide miss (2.5m off target) must still miss
+  // 3. Wide miss (3.0m off target) must still miss
   tickWeaponAndVitals(player, 1.0);
-  const farBot = makeTestBot('wide-miss', 2.5, 10 + 1.75 - 0.85, 0);
+  const farBot = makeTestBot(
+    'wide-miss',
+    3.0,
+    10 + PLAYER_EYE_HEIGHT - BOT_BODY_HEIGHT * 0.55,
+    0
+  );
   const wideMiss = resolveSniperShot(player, eye, straightDir, [farBot], []);
   assert.equal(wideMiss.fired, true);
   assert.equal(wideMiss.hitBotId, null);
@@ -371,14 +406,19 @@ test('always-on bullet magnetism catches near-misses, respects wide misses, and 
     maxZ: 12,
     style: 'neutral' as const,
   };
-  const occludedBot = makeTestBot('occluded-bot', 0.72, 10 + 1.75 - 0.85, 0);
+  const occludedBot = makeTestBot(
+    'occluded-bot',
+    nearBodyOffset,
+    10 + PLAYER_EYE_HEIGHT - BOT_BODY_HEIGHT * 0.55,
+    0
+  );
   const blockedShot = resolveSniperShot(player, eye, straightDir, [occludedBot], [wallBox]);
   assert.equal(blockedShot.fired, true);
   assert.equal(blockedShot.hitBotId, null);
 });
 
 test('aim assist tracks unobstructed targets inside cone, ignores off-cone targets, and respects wall occlusion', () => {
-  const eye = { x: 0, y: 11.75, z: 25 };
+  const eye = { x: 0, y: 10 + PLAYER_EYE_HEIGHT, z: 25 };
 
   // 1. Target slightly to the left (-X, -Z), inside the cone -> positive yawDelta (rotating left toward -X)
   const nearLeftBot = makeTestBot('assist-bot', -1.8, 10.4, 0);
@@ -475,7 +515,7 @@ test('catwalk ramps block horizontal pass-through from the side while allowing c
     stepPlayerPhysics(sidePlayer, walkLeft, ARENA_BOXES, ARENA_RAMPS, GRAPPLE_POINTS, 0.016);
   }
   assert.ok(
-    sidePlayer.pos.x >= -38 + 0.54,
+    sidePlayer.pos.x >= -38 + PLAYER_RADIUS - 0.02,
     `Player should be blocked outside ramp side wall (x=${sidePlayer.pos.x})`
   );
 
@@ -501,7 +541,7 @@ test('high-speed vertical grapple or fall cannot pass through elevated catwalk l
   // Fast upward velocity underneath gate-west-lintel (x: -25..-22, y: 3.6..6.0, z: -8.5..8.5)
   const underCatwalk = createInitialPlayer({
     x: -23.5,
-    y: 1.4,
+    y: 0.6,
     z: 0,
     yaw: 0,
     pitch: 0,
@@ -510,8 +550,8 @@ test('high-speed vertical grapple or fall cannot pass through elevated catwalk l
   underCatwalk.vel.y = 32; // ~1.6m vertical step in dt=0.05s
   stepPlayerPhysics(underCatwalk, emptyInput(), ARENA_BOXES, ARENA_RAMPS, GRAPPLE_POINTS, 0.05);
   assert.ok(
-    underCatwalk.pos.y + 1.95 <= 3.61,
-    `Player must not pass up through catwalk underside (top=${underCatwalk.pos.y + 1.95})`
+    underCatwalk.pos.y + PLAYER_HEIGHT <= 3.61,
+    `Player must not pass up through catwalk underside (top=${underCatwalk.pos.y + PLAYER_HEIGHT})`
   );
 
   // Fast downward fall onto top of gate-west-lintel (maxY = 6.0)
@@ -616,8 +656,8 @@ test('multiplayer 1v1 duel enforces 0.5s respawn shield, both-player random oppo
   });
 
   // First shot hits p2 for 200 headshot -> p2 eliminated (p1 kills = 1)
-  const origin = { x: 0, y: 11.75, z: 20 };
-  const aimDir = getLookDirection(0, Math.atan2(1.62 - 1.75, 20));
+  const origin = { x: 0, y: 10 + PLAYER_EYE_HEIGHT, z: 20 };
+  const aimDir = getLookDirection(0, Math.atan2(BOT_HEAD_CENTER_Y - PLAYER_EYE_HEIGHT, 20));
   const killShot = store.handleShot('p1', origin, aimDir, false, false);
   assert.ok(killShot !== null && killShot.fired);
   assert.equal(killShot.hitPlayerId, 'p2');
@@ -788,8 +828,8 @@ test('lobby gamemodes support 1v1 DUELS, TEAM DEATHMATCH (no friendly fire, FT25
     grapplePoint: null,
   });
 
-  const origin = { x: 0, y: 11.75, z: 20 };
-  const aimDir = getLookDirection(0, Math.atan2(1.62 - 1.75, 20));
+  const origin = { x: 0, y: 10 + PLAYER_EYE_HEIGHT, z: 20 };
+  const aimDir = getLookDirection(0, Math.atan2(BOT_HEAD_CENTER_Y - PLAYER_EYE_HEIGHT, 20));
   const tdmShot = store.handleShot('p1', origin, aimDir, false, false)!;
   assert.equal(tdmShot.fired, true);
   assert.equal(tdmShot.hitPlayerId, 'p2', 'TDM shot ignores blue teammate and hits red enemy');
@@ -1104,14 +1144,14 @@ test('server-side gravity drops paused airborne multiplayer player to ground whe
 });
 
 test('crouch lowers speed/eye height, respects overhead ceiling clearance, and sprint-crouch triggers slide + slide-jump', () => {
-  // 1. Crouching caps speed to CROUCH_MAX_SPEED and prevents standing under a 1.5m lintel
+  // 1. Crouching caps speed to CROUCH_MAX_SPEED and prevents standing under a 1.9m lintel (above 1.56m crouch, below 2.44m stand)
   const lowRoofBoxes = [
     {
       id: 'low-ceiling',
       minX: -4,
       maxX: 4,
-      minY: 1.5,
-      maxY: 3.0,
+      minY: 1.9,
+      maxY: 3.5,
       minZ: -3,
       maxZ: 3,
       style: 'neutral' as const,
@@ -1156,7 +1196,7 @@ test('crouch lowers speed/eye height, respects overhead ceiling clearance, and s
   assert.equal(crouchPlayer.crouching, false);
   assert.ok(crouchPlayer.eyeHeight > PLAYER_EYE_HEIGHT - 0.1);
 
-  // 2. Sprint + Crouch triggers slide boost and slide-jump preserves momentum
+  // 2. Sprint + Crouch/Slide button triggers slide boost and slide-jump preserves momentum
   const slidePlayer = createInitialPlayer({ x: 0, y: 0, z: 20, yaw: 0, pitch: 0 });
   const sprintInput = emptyInput();
   sprintInput.forward = true;
@@ -1215,9 +1255,19 @@ test('crouch lowers speed/eye height, respects overhead ceiling clearance, and s
   assert.equal(landedWithSlide, true, 'Holding crouch in air should initiate slide on landing');
 });
 
-test('multiplayer syncs crouch/slide flags and lowers head & body hitboxes accurately', () => {
-  // Hitbox scaling test: horizontal ray at y=1.85 (still inside standing head radius 1.62+0.36=1.98)
-  const shooterEye = { x: 0, y: 1.85, z: 12 };
+test('multiplayer syncs crouch/slide flags and lowers head & body hitboxes accurately at 1.25x character scale', () => {
+  assert.equal(CHARACTER_SCALE, 1.25);
+  assert.equal(PLAYER_HEIGHT, 1.95 * 1.25);
+  assert.equal(PLAYER_EYE_HEIGHT, 1.75 * 1.25);
+  assert.equal(BOT_HEAD_CENTER_Y, 1.62 * 1.25);
+  assert.equal(BOT_BODY_HEIGHT, 1.55 * 1.25);
+  assert.equal(BOT_BODY_RADIUS, 0.56 * 1.25);
+
+  const crouchDims = getTargetHitboxDimensions(true, false);
+  const slideDims = getTargetHitboxDimensions(true, true);
+
+  // Hitbox scaling test: horizontal ray near standing head center
+  const shooterEye = { x: 0, y: BOT_HEAD_CENTER_Y + 0.28, z: 12 };
   const straightDir = getLookDirection(0, 0);
 
   // Standing enemy at z=0 gets headshot; crouching or sliding enemy ducks underneath
@@ -1238,7 +1288,7 @@ test('multiplayer syncs crouch/slide flags and lowers head & body hitboxes accur
   );
   assert.equal(duckedUnder.targetId, null, 'Standing-head-height ray should pass over crouched target');
 
-  const crouchHeadAim = getLookDirection(0, Math.atan2(1.05 - 1.85, 12));
+  const crouchHeadAim = getLookDirection(0, Math.atan2(crouchDims.headCenterY - shooterEye.y, 12));
   const crouchedHeadHit = resolveTargetRayHit(
     shooterEye,
     crouchHeadAim,
@@ -1248,7 +1298,7 @@ test('multiplayer syncs crouch/slide flags and lowers head & body hitboxes accur
   assert.equal(crouchedHeadHit.targetId, 't1');
   assert.equal(crouchedHeadHit.headshot, true);
 
-  const slideHeadAim = getLookDirection(0, Math.atan2(0.82 - 1.85, 12));
+  const slideHeadAim = getLookDirection(0, Math.atan2(slideDims.headCenterY - shooterEye.y, 12));
   const slideHeadHit = resolveTargetRayHit(
     shooterEye,
     slideHeadAim,

@@ -1,12 +1,13 @@
 import type { ArenaBox, ArenaRamp, BotSpawn, GrapplePoint } from './types.ts';
 
 export const ARENA_HALF_SIZE = 68; // 136m x 136m modular courtyard arena
-export const PLAYER_EYE_HEIGHT = 1.75;
-export const PLAYER_CROUCH_EYE_HEIGHT = 1.1;
-export const PLAYER_SLIDE_EYE_HEIGHT = 0.85;
-export const PLAYER_HEIGHT = 1.95;
-export const PLAYER_CROUCH_HEIGHT = 1.25;
-export const PLAYER_RADIUS = 0.55;
+export const CHARACTER_SCALE = 1.25;
+export const PLAYER_EYE_HEIGHT = 1.75 * CHARACTER_SCALE;
+export const PLAYER_CROUCH_EYE_HEIGHT = 1.1 * CHARACTER_SCALE;
+export const PLAYER_SLIDE_EYE_HEIGHT = 0.85 * CHARACTER_SCALE;
+export const PLAYER_HEIGHT = 1.95 * CHARACTER_SCALE;
+export const PLAYER_CROUCH_HEIGHT = 1.25 * CHARACTER_SCALE;
+export const PLAYER_RADIUS = 0.55 * CHARACTER_SCALE;
 
 export function getPostureEyeHeight(crouching: boolean, sliding: boolean): number {
   if (sliding) return PLAYER_SLIDE_EYE_HEIGHT;

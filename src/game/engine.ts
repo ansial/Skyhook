@@ -5,6 +5,7 @@ import {
   ARENA_HALF_SIZE,
   ARENA_RAMPS,
   BOT_SPAWNS,
+  CHARACTER_SCALE,
   GRAPPLE_POINTS,
   PLAYER_SPAWN,
 } from './arenaData';
@@ -359,30 +360,34 @@ export class SkyhookEngine {
     ).texture;
     pmremGenerator.dispose();
 
-    // Balanced warm/cool lighting rig (single shadow caster)
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x94a3b8, 0.85);
+    // Cinematic High-Contrast Lighting System
+    const hemi = new THREE.HemisphereLight(0xe0f2fe, 0x1e293b, 1.15);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xfff1dc, 1.55);
-    sun.position.set(54, 96, 46);
+    const sun = new THREE.DirectionalLight(0xffedd5, 2.25);
+    sun.position.set(65, 110, 55);
     if (!this.isSoftwareGl) {
       sun.castShadow = true;
-      sun.shadow.mapSize.set(1024, 1024);
-      const d = 82;
+      sun.shadow.mapSize.set(2048, 2048);
+      const d = 90;
       sun.shadow.camera.left = -d;
       sun.shadow.camera.right = d;
       sun.shadow.camera.top = d;
       sun.shadow.camera.bottom = -d;
       sun.shadow.camera.near = 10;
-      sun.shadow.camera.far = 220;
-      sun.shadow.bias = -0.0005;
-      sun.shadow.normalBias = 0.02;
+      sun.shadow.camera.far = 240;
+      sun.shadow.bias = -0.0004;
+      sun.shadow.normalBias = 0.025;
     }
     this.scene.add(sun);
 
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.55);
-    rimLight.position.set(-60, 42, -55);
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.1);
+    rimLight.position.set(-70, 60, -65);
     this.scene.add(rimLight);
+
+    const fillLight = new THREE.DirectionalLight(0xf43f5e, 0.45);
+    fillLight.position.set(0, -30, 70);
+    this.scene.add(fillLight);
 
     const initialMapScheme = getMapColorScheme(this.mapColorId);
     this.scene.background = new THREE.Color(initialMapScheme.sky);
@@ -1458,8 +1463,9 @@ export class SkyhookEngine {
   private isCrouchSlideInput(code: string): boolean {
     return (
       code === this.controls.crouchSlide ||
-      ((code === 'KeyC' || code === 'ControlLeft') &&
-        !this.isCodeBoundToOtherAction(code, 'crouchSlide'))
+      (code === 'ShiftRight' &&
+        this.controls.crouchSlide === 'ShiftLeft' &&
+        !this.isCodeBoundToOtherAction('ShiftRight', 'crouchSlide'))
     );
   }
 
@@ -2914,9 +2920,9 @@ export class SkyhookEngine {
             const sinY = Math.sin(bot.yaw);
             const cosY = Math.cos(bot.yaw);
             _v1.set(
-              bot.pos.x + cosY * 0.36 + sinY * 0.68,
-              bot.pos.y + 1.08,
-              bot.pos.z - sinY * 0.36 + cosY * 0.68
+              bot.pos.x + (cosY * 0.36 + sinY * 0.68) * CHARACTER_SCALE,
+              bot.pos.y + 1.08 * CHARACTER_SCALE,
+              bot.pos.z + (-sinY * 0.36 + cosY * 0.68) * CHARACTER_SCALE
             );
             const botTracerHex = bot.archetype === 'overwatch' ? 0xa855f7 : 0xf43f5e;
 
@@ -3079,7 +3085,8 @@ export class SkyhookEngine {
         rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, 0, 14, dt);
       }
 
-      rig.bodyRoot.position.y = -0.42 * remote.crouchBlend - 0.16 * remote.slideBlend;
+      rig.bodyRoot.position.y =
+        (-0.42 * remote.crouchBlend - 0.16 * remote.slideBlend) * CHARACTER_SCALE;
       rig.bodyRoot.rotation.x = 0.38 * remote.slideBlend;
       const dims = getTargetHitboxDimensions(remote.crouching, remote.sliding);
       rig.bodyHitboxMesh.scale.y = dims.bodyHeight / BOT_BODY_HEIGHT;
@@ -3092,7 +3099,11 @@ export class SkyhookEngine {
       rig.upperBody.rotation.x = remote.pitch * 0.65 - 0.24 * remote.slideBlend;
 
       if (remote.grappleActive && remote.grapplePoint) {
-        _v1.set(remote.pos.x, remote.pos.y + 1.25, remote.pos.z);
+        _v1.set(
+          remote.pos.x,
+          remote.pos.y + 1.25 * CHARACTER_SCALE,
+          remote.pos.z
+        );
         _v2.set(remote.grapplePoint.x, remote.grapplePoint.y, remote.grapplePoint.z);
         const dist = _v1.distanceTo(_v2);
         if (dist > 0.3) {
@@ -3133,13 +3144,13 @@ export class SkyhookEngine {
     const backZ = Math.cos(target.yaw) * 4.2;
     _v1.set(
       THREE.MathUtils.clamp(target.pos.x + backX, -ARENA_HALF_SIZE + 2, ARENA_HALF_SIZE - 2),
-      target.pos.y + 2.8,
+      target.pos.y + 2.8 * CHARACTER_SCALE,
       THREE.MathUtils.clamp(target.pos.z + backZ, -ARENA_HALF_SIZE + 2, ARENA_HALF_SIZE - 2)
     );
     this.camera.position.lerp(_v1, 1 - Math.exp(-10 * dt));
     _v2.set(
       target.pos.x - Math.sin(target.yaw) * 6,
-      target.pos.y + 1.5 + Math.sin(target.pitch) * 4,
+      target.pos.y + 1.5 * CHARACTER_SCALE + Math.sin(target.pitch) * 4,
       target.pos.z - Math.cos(target.yaw) * 6
     );
     this.camera.lookAt(_v2);
