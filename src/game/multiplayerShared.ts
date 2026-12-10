@@ -1,6 +1,8 @@
 import {
   ARENA_BOXES,
   ARENA_HALF_SIZE,
+  ARENA_RAMPS,
+  GRAPPLE_POINTS,
   PLAYER_EYE_HEIGHT,
 } from './arenaData.ts';
 import {
@@ -12,8 +14,9 @@ import {
   SNIPER_HEAD_DAMAGE,
   SNIPER_RELOAD_TIME,
 } from './combat.ts';
+import { createInitialPlayer, stepPlayerPhysics } from './physics.ts';
 import { SNIPER_COLOR_SCHEMES } from './types.ts';
-import type { SniperColorId, Vec3 } from './types.ts';
+import type { InputState, PlayerState, SniperColorId, Vec3 } from './types.ts';
 
 export const MAX_ROOM_PLAYERS = 8;
 export const DUEL_KILL_LIMIT = 15;
@@ -273,6 +276,7 @@ export type ClientWsMessage =
       scoped: boolean;
       grappleActive: boolean;
       grapplePoint: Vec3 | null;
+      paused?: boolean;
     }
   | {
       type: 'fire_shot';
@@ -464,7 +468,19 @@ interface InternalPlayer {
   scoped: boolean;
   grappleActive: boolean;
   grapplePoint: Vec3 | null;
+  paused: boolean;
+  lastMotionAtMs: number;
 }
+
+const EMPTY_PAUSED_INPUT: InputState = {
+  forward: false,
+  backward: false,
+  left: false,
+  right: false,
+  jumpHeld: false,
+  jumpJustPressed: false,
+  jumpJustReleased: false,
+};
 
 interface InternalRoom {
   code: string;
@@ -1220,7 +1236,9 @@ export class MultiplayerRoomStore {
       scoped: boolean;
       grappleActive: boolean;
       grapplePoint: Vec3 | null;
-    }
+      paused?: boolean;
+    },
+    nowMs = Date.now()
   ): void {
     const room = this.getRoomByPlayer(playerId);
     if (!room || room.status !== 'playing') return;
@@ -1241,6 +1259,7 @@ export class MultiplayerRoomStore {
     const npitch = clamp(payload.pitch, -Math.PI / 2, Math.PI / 2);
     const nscoped = Boolean(payload.scoped);
     const ngrapple = Boolean(payload.grappleActive);
+    const npaused = Boolean(payload.paused);
 
     const changed =
       Math.abs(player.pos.x - nx) > 1e-3 ||
@@ -1249,7 +1268,8 @@ export class MultiplayerRoomStore {
       Math.abs(player.yaw - payload.yaw) > 5e-4 ||
       Math.abs(player.pitch - npitch) > 5e-4 ||
       player.scoped !== nscoped ||
-      player.grappleActive !== ngrapple;
+      player.grappleActive !== ngrapple ||
+      player.paused !== npaused;
 
     player.pos.x = nx;
     player.pos.y = ny;
@@ -1261,6 +1281,8 @@ export class MultiplayerRoomStore {
     player.pitch = npitch;
     player.scoped = nscoped;
     player.grappleActive = ngrapple;
+    player.paused = npaused;
+    player.lastMotionAtMs = nowMs;
     if (ngrapple && isFiniteVec3(payload.grapplePoint)) {
       const gx = clamp(payload.grapplePoint.x, -ARENA_HALF_SIZE, ARENA_HALF_SIZE);
       const gy = clamp(payload.grapplePoint.y, 0, 65);
@@ -1538,9 +1560,61 @@ export class MultiplayerRoomStore {
     };
   }
 
+  private stepPausedPlayerGravity(player: InternalPlayer, dt: number): boolean {
+    player.grappleActive = false;
+    player.grapplePoint = null;
+    player.scoped = false;
+    if (
+      player.pos.y <= 0 &&
+      Math.abs(player.vel.x) < 0.01 &&
+      Math.abs(player.vel.y) < 0.01 &&
+      Math.abs(player.vel.z) < 0.01
+    ) {
+      return false;
+    }
+
+    const temp: PlayerState = createInitialPlayer({
+      x: player.pos.x,
+      y: player.pos.y,
+      z: player.pos.z,
+      yaw: player.yaw,
+      pitch: player.pitch,
+    });
+    temp.vel.x = player.vel.x;
+    temp.vel.y = Math.min(0, player.vel.y);
+    temp.vel.z = player.vel.z;
+    temp.grounded = false;
+
+    const steps = Math.max(1, Math.ceil(dt / 0.025));
+    const subDt = dt / steps;
+    for (let s = 0; s < steps; s++) {
+      stepPlayerPhysics(
+        temp,
+        EMPTY_PAUSED_INPUT,
+        ARENA_BOXES,
+        ARENA_RAMPS,
+        GRAPPLE_POINTS,
+        subDt
+      );
+    }
+
+    const moved =
+      Math.abs(player.pos.x - temp.pos.x) > 1e-3 ||
+      Math.abs(player.pos.y - temp.pos.y) > 1e-3 ||
+      Math.abs(player.pos.z - temp.pos.z) > 1e-3;
+    player.pos.x = temp.pos.x;
+    player.pos.y = temp.pos.y;
+    player.pos.z = temp.pos.z;
+    player.vel.x = temp.vel.x;
+    player.vel.y = temp.vel.y;
+    player.vel.z = temp.vel.z;
+    return moved;
+  }
+
   private stepPlayingRoom(
     room: InternalRoom,
-    dt: number
+    dt: number,
+    nowMs = Date.now()
   ): {
     respawned: Array<{ playerId: string; spawn: SpawnPoint }>;
     matchEnded: boolean;
@@ -1591,6 +1665,12 @@ export class MultiplayerRoomStore {
           p.respawnShieldTimer = Math.max(0, p.respawnShieldTimer - dt);
           if (p.respawnShieldTimer === 0) {
             stateChanged = true;
+          }
+        }
+
+        if (p.alive && p.paused && (p.lastMotionAtMs === 0 || nowMs - p.lastMotionAtMs >= 90)) {
+          if (this.stepPausedPlayerGravity(p, dt)) {
+            room.motionDirty = true;
           }
         }
 
@@ -1900,6 +1980,8 @@ export class MultiplayerRoomStore {
       scoped: false,
       grappleActive: false,
       grapplePoint: null,
+      paused: false,
+      lastMotionAtMs: 0,
     };
   }
 
@@ -1925,6 +2007,8 @@ export class MultiplayerRoomStore {
     player.scoped = false;
     player.grappleActive = false;
     player.grapplePoint = null;
+    player.paused = false;
+    player.lastMotionAtMs = 0;
     if (!keepScoreStats) {
       player.kills = 0;
       player.deaths = 0;

@@ -329,15 +329,20 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
     }
 
     case 'player_state': {
-      store.updatePlayerState(client.id, {
-        pos: msg.pos,
-        vel: msg.vel,
-        yaw: msg.yaw,
-        pitch: msg.pitch,
-        scoped: msg.scoped,
-        grappleActive: msg.grappleActive,
-        grapplePoint: msg.grapplePoint,
-      });
+      store.updatePlayerState(
+        client.id,
+        {
+          pos: msg.pos,
+          vel: msg.vel,
+          yaw: msg.yaw,
+          pitch: msg.pitch,
+          scoped: msg.scoped,
+          grappleActive: msg.grappleActive,
+          grapplePoint: msg.grapplePoint,
+          paused: Boolean(msg.paused),
+        },
+        now
+      );
       break;
     }
 

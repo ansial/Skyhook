@@ -75,6 +75,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
     // Respawn Modal
     respawn_eliminated: 'You Were Eliminated',
+    respawn_killed_by: 'Killed By',
     respawn_in: 'Respawn ({s}s)',
     btn_respawn: 'Respawn',
     btn_title: 'Title',
@@ -205,6 +206,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
     // Respawn Modal
     respawn_eliminated: 'Elendiniz',
+    respawn_killed_by: 'Öldüren',
     respawn_in: 'Yeniden Doğuş ({s}s)',
     btn_respawn: 'Yeniden Doğ',
     btn_title: 'Ana Menü',
@@ -335,6 +337,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
     // Respawn Modal
     respawn_eliminated: 'Has Sido Eliminado',
+    respawn_killed_by: 'Eliminado Por',
     respawn_in: 'Reapareciendo ({s}s)',
     btn_respawn: 'Reaparecer',
     btn_title: 'Menú',
@@ -465,6 +468,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
     // Respawn Modal
     respawn_eliminated: 'Du Wurdest Eliminiert',
+    respawn_killed_by: 'Eliminiert Von',
     respawn_in: 'Wiedereinstieg ({s}s)',
     btn_respawn: 'Wiedereinstieg',
     btn_title: 'Menü',
@@ -595,6 +599,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
     // Respawn Modal
     respawn_eliminated: 'Vous Avez Été Éliminé',
+    respawn_killed_by: 'Éliminé Par',
     respawn_in: 'Réapparition ({s}s)',
     btn_respawn: 'Réapparaître',
     btn_title: 'Menu',

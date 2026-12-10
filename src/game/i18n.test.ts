@@ -7,4 +7,6 @@ test('i18n supports Turkish, English, Spanish, German, French', () => {
   assert.equal(t('tr', 'title_singleplayer'), 'Tek Oyunculu');
   assert.equal(t('en', 'title_singleplayer'), 'Singleplayer');
   assert.equal(t('tr', 'respawn_eliminated'), 'Elendiniz');
+  assert.equal(t('en', 'respawn_killed_by'), 'Killed By');
+  assert.equal(t('tr', 'respawn_killed_by'), 'Öldüren');
 });

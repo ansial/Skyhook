@@ -501,6 +501,10 @@ export interface HudSnapshot {
   healSeq: number;
   inspecting: boolean;
   killFeed: KillFeedEntry[];
+  lastKillerName: string | null;
+  lastKillerHeadshot: boolean;
+  lastKillerAirshot: boolean;
+  lastKillerGrapple: boolean;
   sniperColorId: SniperColorId;
   mapColorId: MapColorId;
   matchMode: 'singleplayer' | 'multiplayer';

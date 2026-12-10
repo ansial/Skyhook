@@ -42,9 +42,11 @@ import {
   MAX_HEALTH,
   RESPAWN_SHIELD_DURATION,
   resolveSniperShot,
+  resolveTargetRayHit,
   setHealth,
   SNIPER_RELOAD_TIME,
   startSniperReload,
+  TargetRayCandidate,
   tickWeaponAndVitals,
 } from './combat';
 import {
@@ -106,7 +108,16 @@ interface ParticleSlot {
 }
 
 interface TracerSlot {
-  mesh: THREE.Mesh;
+  coreMesh: THREE.Mesh;
+  trailMesh: THREE.Mesh;
+  bulletMesh: THREE.Mesh;
+  start: THREE.Vector3;
+  end: THREE.Vector3;
+  dir: THREE.Vector3;
+  dist: number;
+  bulletLength: number;
+  bulletProgress: number;
+  bulletDuration: number;
   life: number;
   maxLife: number;
 }
@@ -186,6 +197,8 @@ export class SkyhookEngine {
   private mpRole: 'duelist' | 'spectator' | null = null;
   private mpSpectatorIndex = 0;
   private mpStateSendAccum = 0;
+  private mpPauseIntervalId: number | null = null;
+  private mpPauseLastMs = 0;
   private remoteStates = new Map<string, RemoteInterpolatedPlayer>();
   private remoteRigs = new Map<string, RemotePlayerRig>();
   private prevLocalMpHp = MAX_HEALTH;
@@ -229,6 +242,10 @@ export class SkyhookEngine {
   private killFeed: KillFeedEntry[] = [];
   private killFeedSeq = 0;
   private lastDamageBotId: string | null = null;
+  private lastKillerName: string | null = null;
+  private lastKillerHeadshot = false;
+  private lastKillerAirshot = false;
+  private lastKillerGrapple = false;
   private hitstopTimer = 0;
   private cameraShakeTrauma = 0;
   private muzzleFlashTimer = 0;
@@ -393,19 +410,60 @@ export class SkyhookEngine {
     }
     this.scene.add(this.particleMesh);
 
-    // Pre-allocate 6 sniper tracer cylinders
-    const tracerGeo = new THREE.CylinderGeometry(0.032, 0.032, 1, 6);
-    tracerGeo.rotateX(Math.PI / 2);
-    for (let i = 0; i < 6; i++) {
-      const mat = new THREE.MeshBasicMaterial({
+    // Pre-allocate 18 multi-layer sniper bullet tracer slots (core + vapor sheath + flying bolt)
+    const coreGeo = new THREE.CylinderGeometry(0.018, 0.018, 1, 6);
+    coreGeo.rotateX(Math.PI / 2);
+    const trailGeo = new THREE.CylinderGeometry(0.062, 0.044, 1, 8);
+    trailGeo.rotateX(Math.PI / 2);
+    const bulletGeo = new THREE.CylinderGeometry(0.046, 0.022, 1, 6);
+    bulletGeo.rotateX(Math.PI / 2);
+    for (let i = 0; i < 18; i++) {
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const trailMat = new THREE.MeshBasicMaterial({
         color: 0x38bdf8,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
       });
-      const mesh = new THREE.Mesh(tracerGeo, mat);
-      mesh.visible = false;
-      this.scene.add(mesh);
-      this.tracers.push({ mesh, life: 0, maxLife: 0.18 });
+      const bulletMat = new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 1.0,
+        depthWrite: false,
+      });
+      const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+      const trailMesh = new THREE.Mesh(trailGeo, trailMat);
+      const bulletMesh = new THREE.Mesh(bulletGeo, bulletMat);
+      coreMesh.visible = false;
+      trailMesh.visible = false;
+      bulletMesh.visible = false;
+      coreMesh.frustumCulled = false;
+      trailMesh.frustumCulled = false;
+      bulletMesh.frustumCulled = false;
+      this.scene.add(coreMesh);
+      this.scene.add(trailMesh);
+      this.scene.add(bulletMesh);
+      this.tracers.push({
+        coreMesh,
+        trailMesh,
+        bulletMesh,
+        start: new THREE.Vector3(),
+        end: new THREE.Vector3(),
+        dir: new THREE.Vector3(0, 0, -1),
+        dist: 0,
+        bulletLength: 1.8,
+        bulletProgress: 0,
+        bulletDuration: 0.08,
+        life: 0,
+        maxLife: 0.52,
+      });
     }
 
     // Spawn Bot Entities + Visual Rigs
@@ -466,6 +524,10 @@ export class SkyhookEngine {
     this.killFeed = [];
     this.killFeedSeq = 0;
     this.lastDamageBotId = null;
+    this.lastKillerName = null;
+    this.lastKillerHeadshot = false;
+    this.lastKillerAirshot = false;
+    this.lastKillerGrapple = false;
     this.hitstopTimer = 0;
     this.cameraShakeTrauma = 0;
     this.muzzleFlashTimer = 0;
@@ -518,21 +580,97 @@ export class SkyhookEngine {
   private setPhase(phase: GamePhase): void {
     this.phase = phase;
     document.body.dataset.state = phase;
+    if (phase !== 'paused') {
+      this.stopMpPauseBackgroundLoop();
+    }
     if (phase !== 'playing') {
       this.scoreboardHeld = false;
       this.clearHeldInputs();
       if (this.matchMode === 'multiplayer' && phase === 'paused') {
+        this.player.jumpBufferTimer = 0;
+        this.player.coyoteTimer = 0;
         if (this.player.grapple.active) {
           this.player.grapple.active = false;
           this.player.grapple.point = null;
           this.player.grapple.cooldown = GRAPPLE_COOLDOWN;
           this.sound.playGrappleRelease();
         }
-        this.mpStateSendAccum = 0.04;
+        if (this.player.vel.y > 0) {
+          this.player.vel.y = 0;
+        }
+        if (!this.player.grounded) {
+          this.player.vel.x *= 0.45;
+          this.player.vel.z *= 0.45;
+        }
+        this.mpStateSendAccum = 0;
+        if (this.mpRole === 'duelist' && this.prevLocalMpAlive) {
+          this.mpClient?.sendPlayerState({
+            pos: this.player.pos,
+            vel: this.player.vel,
+            yaw: this.player.yaw,
+            pitch: this.player.pitch,
+            scoped: false,
+            grappleActive: false,
+            grapplePoint: null,
+            paused: true,
+          });
+        }
+        this.startMpPauseBackgroundLoop();
       }
       if (document.pointerLockElement === this.renderer.domElement) {
         document.exitPointerLock?.();
       }
+    } else if (
+      this.matchMode === 'multiplayer' &&
+      this.mpRole === 'duelist' &&
+      this.prevLocalMpAlive
+    ) {
+      this.mpClient?.sendPlayerState({
+        pos: this.player.pos,
+        vel: this.player.vel,
+        yaw: this.player.yaw,
+        pitch: this.player.pitch,
+        scoped: this.player.scoped,
+        grappleActive: this.player.grapple.active,
+        grapplePoint: this.player.grapple.point,
+        paused: false,
+      });
+    }
+  }
+
+  private startMpPauseBackgroundLoop(): void {
+    this.stopMpPauseBackgroundLoop();
+    this.mpPauseLastMs = performance.now();
+    this.mpPauseIntervalId = window.setInterval(() => {
+      if (
+        this.destroyed ||
+        this.phase !== 'paused' ||
+        this.matchMode !== 'multiplayer'
+      ) {
+        this.stopMpPauseBackgroundLoop();
+        return;
+      }
+      const now = performance.now();
+      // Only step via background interval when rAF is throttled/stalled (e.g. tab hidden or unfocused)
+      if (now - this.lastTimestamp < 65) {
+        this.mpPauseLastMs = now;
+        return;
+      }
+      let remaining = Math.min(0.25, Math.max(0.01, (now - this.mpPauseLastMs) / 1000));
+      this.mpPauseLastMs = now;
+      this.lastTimestamp = now;
+      while (remaining > 0.001) {
+        const step = Math.min(0.05, remaining);
+        this.updateMultiplayerPaused(step);
+        remaining -= step;
+      }
+    }, 50);
+  }
+
+  private stopMpPauseBackgroundLoop(): void {
+    if (this.mpPauseIntervalId !== null) {
+      window.clearInterval(this.mpPauseIntervalId);
+      this.mpPauseIntervalId = null;
     }
   }
 
@@ -592,6 +730,10 @@ export class SkyhookEngine {
     this.killFeed = [];
     this.killFeedSeq = 0;
     this.lastDamageBotId = null;
+    this.lastKillerName = null;
+    this.lastKillerHeadshot = false;
+    this.lastKillerAirshot = false;
+    this.lastKillerGrapple = false;
     this.hitstopTimer = 0;
     this.cameraShakeTrauma = 0;
     this.muzzleFlashTimer = 0;
@@ -733,6 +875,10 @@ export class SkyhookEngine {
       this.prevLocalMpAlive = true;
       this.respawnTimer = 0;
       this.respawnShieldTimer = RESPAWN_SHIELD_DURATION;
+      this.lastKillerName = null;
+      this.lastKillerHeadshot = false;
+      this.lastKillerAirshot = false;
+      this.lastKillerGrapple = false;
       this.deathAnimTimer = 0;
       this.spawnAnimTimer = 0.65;
       this.wasGrounded = true;
@@ -816,9 +962,14 @@ export class SkyhookEngine {
               this.sound.playScopeToggle(false);
             }
             const healTag = msg.healed > 0 ? ` · +${msg.healed} HP` : '';
+            const victimName =
+              remote?.name ??
+              this.mpRoom?.players.find((p) => p.id === msg.hitPlayerId)?.name ??
+              '';
+            const victimTag = victimName ? ` · ${victimName}` : '';
             this.calloutText = msg.headshot
-              ? `HEADSHOT KILL${healTag}`
-              : `ELIMINATED${healTag}`;
+              ? `HEADSHOT${victimTag}${healTag}`
+              : `ELIMINATED${victimTag}${healTag}`;
             this.calloutType = msg.headshot ? 'headshot' : msg.healed > 0 ? 'heal' : 'normal';
             this.calloutTimer = 1.8;
           }
@@ -832,9 +983,16 @@ export class SkyhookEngine {
 
     // Remote opponent or spectated player fired
     if (!msg.fired) return;
-    _v1.set(msg.tracerStart.x, msg.tracerStart.y, msg.tracerStart.z);
-    _v2.set(msg.tracerEnd.x, msg.tracerEnd.y, msg.tracerEnd.z);
     const shooterRemote = this.remoteStates.get(msg.shooterId);
+    if (shooterRemote && shooterRemote.alive) {
+      // Compute world barrel muzzle from remote player's rig pose so tracers emerge cleanly from their sniper
+      _euler.set(shooterRemote.pitch * 0.65, shooterRemote.yaw, 0, 'YXZ');
+      _v1.set(0.28, 0.17, -1.1).applyEuler(_euler).add(shooterRemote.pos);
+      _v1.y += 1.02;
+    } else {
+      _v1.set(msg.tracerStart.x, msg.tracerStart.y, msg.tracerStart.z);
+    }
+    _v2.set(msg.tracerEnd.x, msg.tracerEnd.y, msg.tracerEnd.z);
     const tracerHex = msg.headshot
       ? 0xfbbf24
       : shooterRemote
@@ -844,12 +1002,24 @@ export class SkyhookEngine {
     this.spawnBurst(_v2, msg.hitPlayerId ? 14 : 6, tracerHex, 8);
     this.sound.playSniperShot();
 
-    if (msg.hitPlayerId === this.mpLocalPlayerId && msg.shieldBlocked) {
-      this.sound.playShieldBlock();
-      this.calloutText = 'SHIELDED';
-      this.calloutType = 'normal';
-      this.calloutTimer = 0.55;
-      this.emitHud();
+    if (msg.hitPlayerId === this.mpLocalPlayerId) {
+      if (msg.shieldBlocked) {
+        this.sound.playShieldBlock();
+        this.calloutText = 'SHIELDED';
+        this.calloutType = 'normal';
+        this.calloutTimer = 0.55;
+        this.emitHud();
+      } else if (msg.killed) {
+        const killerName =
+          shooterRemote?.name ??
+          this.mpRoom?.players.find((p) => p.id === msg.shooterId)?.name ??
+          null;
+        if (killerName) {
+          this.lastKillerName = killerName;
+          this.lastKillerHeadshot = msg.headshot;
+          this.emitHud();
+        }
+      }
     }
   }
 
@@ -867,7 +1037,12 @@ export class SkyhookEngine {
       event.grappleShot,
       event.killerId === this.mpLocalPlayerId
     );
-    if (event.victimId !== this.mpLocalPlayerId) {
+    if (event.victimId === this.mpLocalPlayerId) {
+      this.lastKillerName = event.killerName;
+      this.lastKillerHeadshot = event.headshot;
+      this.lastKillerAirshot = event.airshot;
+      this.lastKillerGrapple = event.grappleShot;
+    } else {
       const victim = this.remoteStates.get(event.victimId);
       if (victim) {
         victim.alive = false;
@@ -892,6 +1067,7 @@ export class SkyhookEngine {
   }
 
   public exitMultiplayerToTitle(): void {
+    this.stopMpPauseBackgroundLoop();
     this.clearRemotePlayers();
     this.matchMode = 'singleplayer';
     this.mpClient = null;
@@ -1013,6 +1189,10 @@ export class SkyhookEngine {
     this.streak = 0;
     this.respawnTimer = 0;
     this.respawnShieldTimer = RESPAWN_SHIELD_DURATION;
+    this.lastKillerName = null;
+    this.lastKillerHeadshot = false;
+    this.lastKillerAirshot = false;
+    this.lastKillerGrapple = false;
     this.deathAnimTimer = 0;
     this.spawnAnimTimer = 0.65;
     this.wasGrounded = true;
@@ -1509,6 +1689,9 @@ export class SkyhookEngine {
   private handleVisibilityChange = (): void => {
     if (document.hidden) {
       this.clearHeldInputs();
+      if (this.phase === 'playing' && this.matchMode === 'multiplayer') {
+        this.pauseMatch();
+      }
     }
   };
 
@@ -1627,20 +1810,28 @@ export class SkyhookEngine {
       this.muzzleFlashTimer = 0.055;
       this.cameraShakeTrauma = Math.min(1, this.cameraShakeTrauma + 0.36);
 
-      const wallHit = raycastBoxes(eyeOrigin, aimDir, ARENA_BOXES, 220, false);
-      const dist = wallHit ? wallHit.distance : 220;
+      this.camera.updateMatrixWorld();
+      const candidates: TargetRayCandidate[] = [];
+      for (const r of this.remoteStates.values()) {
+        if (!r.alive || !r.isEnemy) continue;
+        candidates.push({
+          id: r.id,
+          pos: { x: r.pos.x, y: r.pos.y, z: r.pos.z },
+          alive: true,
+        });
+      }
+      const previewHit = resolveTargetRayHit(eyeOrigin, aimDir, candidates, ARENA_BOXES);
       _v1.set(
-        this.player.scoped ? 0 : 0.24,
-        this.player.scoped ? -0.06 : -0.18,
-        -0.95
+        this.player.scoped ? 0.03 : 0.27,
+        this.player.scoped ? -0.11 : -0.21,
+        -1.02
       );
       _v1.applyMatrix4(this.camera.matrixWorld);
-      _v2.set(
-        eyeOrigin.x + aimDir.x * dist,
-        eyeOrigin.y + aimDir.y * dist,
-        eyeOrigin.z + aimDir.z * dist
-      );
-      this.spawnTracer(_v1, _v2, getSniperColorScheme(this.sniperColorId).tracer);
+      _v2.set(previewHit.endPoint.x, previewHit.endPoint.y, previewHit.endPoint.z);
+      const mpTracerHex = previewHit.headshot
+        ? 0xfbbf24
+        : getSniperColorScheme(this.sniperColorId).tracer;
+      this.spawnTracer(_v1, _v2, mpTracerHex);
 
       const airshot = !this.player.grounded;
       const grappleShot =
@@ -1667,11 +1858,12 @@ export class SkyhookEngine {
     this.muzzleFlashTimer = 0.055;
     this.cameraShakeTrauma = Math.min(1, this.cameraShakeTrauma + 0.36);
 
-    // Compute world muzzle start for tracer
+    // Compute world muzzle start for tracer (slight offset when scoped so bullet trail visibly streaks into reticle)
+    this.camera.updateMatrixWorld();
     _v1.set(
-      this.player.scoped ? 0 : 0.24,
-      this.player.scoped ? -0.06 : -0.18,
-      -0.95
+      this.player.scoped ? 0.03 : 0.27,
+      this.player.scoped ? -0.11 : -0.21,
+      -1.02
     );
     _v1.applyMatrix4(this.camera.matrixWorld);
     _v2.set(shot.endPoint.x, shot.endPoint.y, shot.endPoint.z);
@@ -1783,8 +1975,13 @@ export class SkyhookEngine {
     this.respawnTimer = 2.0;
     this.deathAnimTimer = 0.55;
     this.respawnHudAccum = 0;
+    const killerName = this.formatBotName(this.lastDamageBotId);
+    this.lastKillerName = killerName;
+    this.lastKillerHeadshot = false;
+    this.lastKillerAirshot = false;
+    this.lastKillerGrapple = false;
     this.pushKillFeedEntry(
-      this.formatBotName(this.lastDamageBotId),
+      killerName,
       'YOU',
       false,
       false,
@@ -1798,16 +1995,50 @@ export class SkyhookEngine {
   }
 
   private spawnTracer(start: THREE.Vector3, end: THREE.Vector3, colorHex: number): void {
-    const slot = this.tracers.find((t) => t.life <= 0) ?? this.tracers[0];
+    let slot = this.tracers.find((t) => t.life <= 0);
+    if (!slot) {
+      slot = this.tracers.reduce((oldest, curr) =>
+        curr.life < oldest.life ? curr : oldest
+      );
+    }
     const dist = start.distanceTo(end);
-    if (dist < 0.2) return;
-    slot.mesh.position.copy(start).lerp(end, 0.5);
-    slot.mesh.lookAt(end);
-    slot.mesh.scale.set(1, 1, dist);
-    const mat = slot.mesh.material as THREE.MeshBasicMaterial;
-    mat.color.setHex(colorHex);
-    mat.opacity = 0.92;
-    slot.mesh.visible = true;
+    if (dist < 0.25) return;
+
+    slot.start.copy(start);
+    slot.end.copy(end);
+    slot.dir.copy(end).sub(start).divideScalar(dist);
+    slot.dist = dist;
+
+    // Static fading vapor trail + bright inner beam
+    slot.coreMesh.position.copy(start).lerp(end, 0.5);
+    slot.coreMesh.lookAt(end);
+    slot.coreMesh.scale.set(1, 1, dist);
+    const coreMat = slot.coreMesh.material as THREE.MeshBasicMaterial;
+    coreMat.opacity = 0.95;
+    slot.coreMesh.visible = true;
+
+    slot.trailMesh.position.copy(start).lerp(end, 0.5);
+    slot.trailMesh.lookAt(end);
+    slot.trailMesh.scale.set(1, 1, dist);
+    const trailMat = slot.trailMesh.material as THREE.MeshBasicMaterial;
+    trailMat.color.setHex(colorHex);
+    trailMat.opacity = 0.78;
+    slot.trailMesh.visible = true;
+
+    // Fast visible bullet bolt that rockets along the tracer path
+    slot.bulletLength = Math.min(2.8, Math.max(0.75, dist * 0.28));
+    slot.bulletDuration = Math.max(0.035, Math.min(0.16, dist / 320));
+    slot.bulletProgress = 0;
+    slot.bulletMesh.position
+      .copy(start)
+      .addScaledVector(slot.dir, Math.min(dist * 0.5, slot.bulletLength * 0.5));
+    slot.bulletMesh.lookAt(end);
+    slot.bulletMesh.scale.set(1, 1, slot.bulletLength);
+    (slot.bulletMesh.material as THREE.MeshBasicMaterial).color.setHex(
+      colorHex === 0xfbbf24 ? 0xfef08a : 0xffffff
+    );
+    slot.bulletMesh.visible = true;
+
     slot.life = slot.maxLife;
   }
 
@@ -1981,6 +2212,7 @@ export class SkyhookEngine {
           scoped: false,
           grappleActive: false,
           grapplePoint: null,
+          paused: true,
         });
       }
 
@@ -2596,10 +2828,22 @@ export class SkyhookEngine {
                 : 5.5;
 
           if (bot.hasLineOfSight) {
+            // Bot rifle muzzle in world space
+            const sinY = Math.sin(bot.yaw);
+            const cosY = Math.cos(bot.yaw);
+            _v1.set(
+              bot.pos.x + cosY * 0.36 + sinY * 0.68,
+              bot.pos.y + 1.08,
+              bot.pos.z - sinY * 0.36 + cosY * 0.68
+            );
+            const botTracerHex = bot.archetype === 'overwatch' ? 0xa855f7 : 0xf43f5e;
+
             // Player speed makes shots harder to land for bots! (Rewards grappling & movement!)
             const playerSpeed = Math.hypot(this.player.vel.x, this.player.vel.z);
             const dodgeChance = Math.min(0.72, playerSpeed * 0.022 + (this.player.grounded ? 0.1 : 0.28));
             if (Math.random() > dodgeChance) {
+              _v2.set(playerEye.x, playerEye.y - 0.16, playerEye.z);
+              this.spawnTracer(_v1, _v2, botTracerHex);
               const dmg = bot.archetype === 'overwatch' ? 50 : 35;
               const hitRes = applyDamageWithShield(
                 this.player,
@@ -2618,6 +2862,33 @@ export class SkyhookEngine {
                 this.calloutText = `HIT -${dmg} HP`;
                 this.calloutType = 'damage';
                 this.calloutTimer = 0.9;
+              }
+            } else {
+              // Dodged shot: trace a visible near-miss bullet past the player to the arena wall
+              const missSpreadX = (Math.random() > 0.5 ? 1 : -1) * (1.2 + Math.random() * 1.4);
+              const missSpreadY = (Math.random() - 0.3) * 1.3;
+              const missAim: Vec3 = {
+                x: playerEye.x + missSpreadX - _v1.x,
+                y: playerEye.y + missSpreadY - _v1.y,
+                z: playerEye.z + (Math.random() - 0.5) * 1.6 - _v1.z,
+              };
+              const mLen = Math.hypot(missAim.x, missAim.y, missAim.z) || 1;
+              const missDir: Vec3 = {
+                x: missAim.x / mLen,
+                y: missAim.y / mLen,
+                z: missAim.z / mLen,
+              };
+              const missOrigin: Vec3 = { x: _v1.x, y: _v1.y, z: _v1.z };
+              const wallHit = raycastBoxes(missOrigin, missDir, ARENA_BOXES, 180, false);
+              const missDist = wallHit ? wallHit.distance : 120;
+              _v2.set(
+                missOrigin.x + missDir.x * missDist,
+                missOrigin.y + missDir.y * missDist,
+                missOrigin.z + missDir.z * missDist
+              );
+              this.spawnTracer(_v1, _v2, botTracerHex);
+              if (wallHit) {
+                this.spawnBurst(_v2, 6, botTracerHex, 6);
               }
             }
           }
@@ -2816,9 +3087,30 @@ export class SkyhookEngine {
       if (t.life <= 0) continue;
       t.life -= dt;
       if (t.life <= 0) {
-        t.mesh.visible = false;
+        t.coreMesh.visible = false;
+        t.trailMesh.visible = false;
+        t.bulletMesh.visible = false;
       } else {
-        (t.mesh.material as THREE.MeshBasicMaterial).opacity = t.life / t.maxLife;
+        const lifeRatio = Math.max(0, t.life / t.maxLife);
+        (t.coreMesh.material as THREE.MeshBasicMaterial).opacity =
+          Math.pow(lifeRatio, 1.45) * 0.95;
+        (t.trailMesh.material as THREE.MeshBasicMaterial).opacity = lifeRatio * 0.72;
+        const vaporExpand = 1 + (1 - lifeRatio) * 0.75;
+        t.trailMesh.scale.set(vaporExpand, vaporExpand, t.dist);
+
+        if (t.bulletMesh.visible) {
+          t.bulletProgress += dt;
+          const travelAlpha = t.bulletProgress / t.bulletDuration;
+          if (travelAlpha >= 1) {
+            t.bulletMesh.visible = false;
+          } else {
+            const travelDist = Math.min(
+              t.dist - t.bulletLength * 0.4,
+              Math.max(t.bulletLength * 0.4, travelAlpha * t.dist)
+            );
+            t.bulletMesh.position.copy(t.start).addScaledVector(t.dir, travelDist);
+          }
+        }
       }
     }
   }
@@ -2992,6 +3284,10 @@ export class SkyhookEngine {
       healSeq: this.healSeq,
       inspecting: this.inspectTimer > 0,
       killFeed: this.killFeed.map((entry) => ({ ...entry })),
+      lastKillerName: this.lastKillerName,
+      lastKillerHeadshot: this.lastKillerHeadshot,
+      lastKillerAirshot: this.lastKillerAirshot,
+      lastKillerGrapple: this.lastKillerGrapple,
       sniperColorId: this.sniperColorId,
       mapColorId: this.mapColorId,
       matchMode: this.matchMode,
@@ -3024,6 +3320,7 @@ export class SkyhookEngine {
 
   public dispose(): void {
     this.destroyed = true;
+    this.stopMpPauseBackgroundLoop();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.resizeObserver.disconnect();

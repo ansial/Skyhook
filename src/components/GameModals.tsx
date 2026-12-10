@@ -744,10 +744,43 @@ export const RespawnModal: React.FC<RespawnModalProps> = ({
         </div>
         <h2
           id="respawn-title"
-          className="font-display text-5xl font-extrabold tracking-wide text-white uppercase mb-5"
+          className="font-display text-5xl font-extrabold tracking-wide text-white uppercase mb-4"
         >
           {respawnReady ? 'Ready to Redeploy' : 'Recharging Drop Pod'}
         </h2>
+
+        {hud.lastKillerName && (
+          <div
+            data-testid="respawn-killer"
+            className="mb-5 flex items-center justify-between gap-3 bg-rose-950/35 border border-rose-500/40 rounded-md px-4 py-3"
+          >
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-widest text-rose-300">
+                {t('respawn_killed_by')}
+              </div>
+              <div
+                data-testid="respawn-killer-name"
+                className="font-display text-2xl font-extrabold tracking-wide text-white truncate"
+              >
+                {hud.lastKillerName}
+              </div>
+            </div>
+            {(hud.lastKillerHeadshot || hud.lastKillerGrapple || hud.lastKillerAirshot) && (
+              <div className="flex items-center gap-1.5 shrink-0 font-mono-hud text-xs font-bold tracking-wider">
+                {hud.lastKillerHeadshot && (
+                  <span className="px-2 py-1 rounded-sm bg-amber-500/20 border border-amber-400/50 text-amber-300">
+                    HS
+                  </span>
+                )}
+                {(hud.lastKillerGrapple || hud.lastKillerAirshot) && (
+                  <span className="px-2 py-1 rounded-sm bg-sky-500/20 border border-sky-400/50 text-sky-300">
+                    {hud.lastKillerGrapple ? 'HOOK' : 'AIR'}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Respawn Time Bar */}
         <div className="mb-6">

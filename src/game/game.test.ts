@@ -1027,3 +1027,39 @@ test('sanitizeClientToken accepts valid tab tokens and rejects short or non-stri
   assert.equal(sanitizeClientToken(null), null);
   assert.equal(sanitizeClientToken(12345678), null);
 });
+
+test('server-side gravity drops paused airborne multiplayer player to ground when client updates stop', () => {
+  const store = new MultiplayerRoomStore();
+  const c = store.createRoom('p1', 'Host');
+  store.joinRoom(c.room.code, 'p2', 'Guest');
+  store.setReady('p1', true);
+  store.setReady('p2', true);
+  store.startMatch('p1');
+
+  const staleTimestamp = Date.now() - 500;
+  store.updatePlayerState(
+    'p1',
+    {
+      pos: { x: 0, y: 14, z: 20 },
+      vel: { x: 0, y: 8, z: 0 },
+      yaw: 0,
+      pitch: 0,
+      scoped: false,
+      grappleActive: true,
+      grapplePoint: { x: 0, y: 24, z: 0 },
+      paused: true,
+    },
+    staleTimestamp
+  );
+
+  for (let i = 0; i < 60; i++) {
+    store.tickAuthoritative(0.05);
+  }
+
+  const snap = store.getRoomSnapshot(c.room.code)!;
+  const p1 = snap.players.find((p) => p.id === 'p1')!;
+  assert.equal(p1.grappleActive, false);
+  assert.equal(p1.grapplePoint, null);
+  assert.ok(p1.pos.y <= 0.05, `Paused player should land on the floor (y=${p1.pos.y})`);
+});
+

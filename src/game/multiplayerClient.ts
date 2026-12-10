@@ -330,6 +330,7 @@ export class MultiplayerClient {
     scoped: boolean;
     grappleActive: boolean;
     grapplePoint: Vec3 | null;
+    paused?: boolean;
   }): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     if (this.ws.bufferedAmount > 32768) return;
@@ -342,6 +343,7 @@ export class MultiplayerClient {
     const vz = round3(state.vel.z);
     const yaw = round4(state.yaw);
     const pitch = round4(state.pitch);
+    const paused = Boolean(state.paused);
     const gp =
       state.grappleActive && state.grapplePoint
         ? {
@@ -351,7 +353,7 @@ export class MultiplayerClient {
           }
         : null;
 
-    const sig = `${px},${py},${pz},${vx},${vy},${vz},${yaw},${pitch},${state.scoped ? 1 : 0},${state.grappleActive ? 1 : 0}`;
+    const sig = `${px},${py},${pz},${vx},${vy},${vz},${yaw},${pitch},${state.scoped ? 1 : 0},${state.grappleActive ? 1 : 0},${paused ? 1 : 0}`;
     const now = performance.now();
     if (sig === this.lastSentMotionSig && now - this.lastSentMotionAt < 400) {
       return;
@@ -368,6 +370,7 @@ export class MultiplayerClient {
       scoped: state.scoped,
       grappleActive: state.grappleActive,
       grapplePoint: gp,
+      paused,
     });
   }
 
