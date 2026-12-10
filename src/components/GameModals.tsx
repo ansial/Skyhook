@@ -719,12 +719,7 @@ export const RespawnModal: React.FC<RespawnModalProps> = ({
   const accuracy =
     hud.shotsFired > 0 ? Math.round((hud.shotsHit / hud.shotsFired) * 100) : 0;
   const isMultiplayer = hud.matchMode === 'multiplayer';
-  const totalDelay =
-    isMultiplayer && hud.multiplayerMode === '1v1'
-      ? 0.85
-      : isMultiplayer
-        ? 2.5
-        : 2.0;
+  const totalDelay = 3.0;
   const respawnReady = hud.respawnCooldown <= 0;
   const progressPct = Math.max(
     0,

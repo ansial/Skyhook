@@ -1,5 +1,7 @@
 import {
   ARENA_HALF_SIZE,
+  getPostureEyeHeight,
+  PLAYER_CROUCH_HEIGHT,
   PLAYER_EYE_HEIGHT,
   PLAYER_HEIGHT,
   PLAYER_RADIUS,
@@ -17,10 +19,19 @@ import type {
 export const GRAVITY = 28.0;
 export const JUMP_VELOCITY = 13.8;
 export const GROUND_MAX_SPEED = 14.5;
+export const CROUCH_MAX_SPEED = 7.2;
 export const GROUND_ACCEL = 95.0;
 export const GROUND_FRICTION = 10.5;
 export const AIR_ACCEL = 32.0;
 export const AIR_MAX_WISH_SPEED = 11.0;
+
+export const SLIDE_TRIGGER_SPEED = 7.5;
+export const SLIDE_BOOST_SPEED = 22.5;
+export const SLIDE_MAX_SPEED = 30.0;
+export const SLIDE_DURATION = 0.72;
+export const SLIDE_FRICTION = 2.6;
+export const SLIDE_COOLDOWN = 0.35;
+export const SLIDE_JUMP_SPEED_BONUS = 2.2;
 
 export const GRAPPLE_MAX_RANGE = 60.0;
 export const GRAPPLE_PULL_ACCEL = 40.0;
@@ -62,6 +73,12 @@ export function createInitialPlayer(spawn: {
     reloadTimer: 0,
     boltTimer: 0,
     recoilPitch: 0,
+    crouching: false,
+    sliding: false,
+    slideTimer: 0,
+    slideCooldown: 0,
+    slideDir: { x: -Math.sin(spawn.yaw), y: 0, z: -Math.cos(spawn.yaw) },
+    eyeHeight: PLAYER_EYE_HEIGHT,
   };
 }
 
@@ -253,8 +270,69 @@ export function getRampSurfaceY(x: number, z: number, ramp: ArenaRamp): number |
 export interface PhysicsStepResult {
   jumped: boolean;
   landed: boolean;
+  slid: boolean;
   grappleAttached: boolean;
   grappleDetached: boolean;
+}
+
+export function hasHeadroomToStand(player: PlayerState, boxes: ArenaBox[]): boolean {
+  const standTop = player.pos.y + PLAYER_HEIGHT;
+  const crouchTop = player.pos.y + PLAYER_CROUCH_HEIGHT - 0.05;
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    if (
+      player.pos.x + PLAYER_RADIUS > b.minX &&
+      player.pos.x - PLAYER_RADIUS < b.maxX &&
+      player.pos.z + PLAYER_RADIUS > b.minZ &&
+      player.pos.z - PLAYER_RADIUS < b.maxZ &&
+      b.minY < standTop &&
+      b.maxY > crouchTop &&
+      b.minY >= player.pos.y + 0.35
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function initiateSlide(
+  player: PlayerState,
+  wishX: number,
+  wishZ: number,
+  wishLen: number
+): boolean {
+  const horizSpeed = Math.hypot(player.vel.x, player.vel.z);
+  if (player.slideCooldown > 0 || horizSpeed < SLIDE_TRIGGER_SPEED) {
+    return false;
+  }
+
+  let dirX = player.vel.x;
+  let dirZ = player.vel.z;
+  let dirLen = horizSpeed;
+  if (wishLen > 0.001 && horizSpeed < 10.5) {
+    dirX = wishX;
+    dirZ = wishZ;
+    dirLen = wishLen;
+  }
+  if (dirLen < 0.001) {
+    dirX = -Math.sin(player.yaw);
+    dirZ = -Math.cos(player.yaw);
+    dirLen = 1;
+  }
+  dirX /= dirLen;
+  dirZ /= dirLen;
+
+  const boostSpeed = Math.min(
+    SLIDE_MAX_SPEED,
+    Math.max(SLIDE_BOOST_SPEED, horizSpeed + 3.2)
+  );
+  player.vel.x = dirX * boostSpeed;
+  player.vel.z = dirZ * boostSpeed;
+  player.slideDir = { x: dirX, y: 0, z: dirZ };
+  player.sliding = true;
+  player.crouching = true;
+  player.slideTimer = SLIDE_DURATION;
+  return true;
 }
 
 export function stepPlayerPhysics(
@@ -268,6 +346,7 @@ export function stepPlayerPhysics(
   const result: PhysicsStepResult = {
     jumped: false,
     landed: false,
+    slid: false,
     grappleAttached: false,
     grappleDetached: false,
   };
@@ -277,6 +356,9 @@ export function stepPlayerPhysics(
   }
   if (player.grapple.wasAirborneDetachTimer > 0) {
     player.grapple.wasAirborneDetachTimer = Math.max(0, player.grapple.wasAirborneDetachTimer - dt);
+  }
+  if (player.slideCooldown > 0) {
+    player.slideCooldown = Math.max(0, player.slideCooldown - dt);
   }
 
   // Update coyote & jump buffer timers
@@ -309,10 +391,53 @@ export function stepPlayerPhysics(
     wishZ /= wishLen;
   }
 
+  // === CROUCH & SLIDE STATE TRANSITIONS ===
+  if (player.sliding) {
+    player.slideTimer -= dt;
+    const horizSpeed = Math.hypot(player.vel.x, player.vel.z);
+    if (!player.grounded || !input.crouchHeld || player.slideTimer <= 0 || horizSpeed < 5.8) {
+      player.sliding = false;
+      player.slideCooldown = SLIDE_COOLDOWN;
+    } else if (wishLen > 0.001) {
+      // Subtle steering curve during slide
+      const steerBlend = 1.8 * dt;
+      const sx = player.slideDir.x + wishX * steerBlend;
+      const sz = player.slideDir.z + wishZ * steerBlend;
+      const sLen = Math.hypot(sx, sz) || 1;
+      player.slideDir.x = sx / sLen;
+      player.slideDir.z = sz / sLen;
+      player.vel.x = player.slideDir.x * horizSpeed;
+      player.vel.z = player.slideDir.z * horizSpeed;
+    }
+  } else if (player.grounded && input.crouchJustPressed) {
+    if (initiateSlide(player, wishX, wishZ, wishLen)) {
+      result.slid = true;
+    }
+  }
+
+  if (player.sliding) {
+    player.crouching = true;
+  } else if (input.crouchHeld) {
+    player.crouching = true;
+  } else if (player.crouching && hasHeadroomToStand(player, boxes)) {
+    player.crouching = false;
+  }
+
   // === SPACEBAR DUAL-ROLE: JUMP ON GROUND, GRAPPLE IN AIR ===
   const canJump = player.grounded || player.coyoteTimer > 0;
 
   if (canJump && player.jumpBufferTimer > 0) {
+    if (player.sliding) {
+      // Slide-jump preserves momentum with a small forward boost
+      const horizSpeed = Math.hypot(player.vel.x, player.vel.z);
+      if (horizSpeed > 0.1) {
+        const boosted = Math.min(SLIDE_MAX_SPEED, horizSpeed + SLIDE_JUMP_SPEED_BONUS);
+        player.vel.x = (player.vel.x / horizSpeed) * boosted;
+        player.vel.z = (player.vel.z / horizSpeed) * boosted;
+      }
+      player.sliding = false;
+      player.slideCooldown = SLIDE_COOLDOWN;
+    }
     player.vel.y = JUMP_VELOCITY;
     player.grounded = false;
     player.coyoteTimer = 0;
@@ -325,12 +450,10 @@ export function stepPlayerPhysics(
       player.grapple.cooldown <= 0 &&
       !player.grapple.active
     ) {
-      // Only attach automatically on jumpHeld if it's a fresh press while airborne,
-      // OR if jumpJustPressed happened in the air. (Prevents auto-grappling on the same jump press!)
       if (input.jumpJustPressed) {
         const eyeOrigin: Vec3 = {
           x: player.pos.x,
-          y: player.pos.y + PLAYER_EYE_HEIGHT,
+          y: player.pos.y + player.eyeHeight,
           z: player.pos.z,
         };
         const aimDir = getLookDirection(player.yaw, player.pitch);
@@ -344,7 +467,6 @@ export function stepPlayerPhysics(
             target.z - player.pos.z
           );
           player.grapple.maxLength = dist;
-          // Balanced initial impulse toward hook (snappy launch without jarring whip)
           const nx = (target.x - player.pos.x) / Math.max(0.01, dist);
           const ny = (target.y - (player.pos.y + 1.0)) / Math.max(0.01, dist);
           const nz = (target.z - player.pos.z) / Math.max(0.01, dist);
@@ -377,23 +499,34 @@ export function stepPlayerPhysics(
 
   // Horizontal ground/air acceleration
   if (player.grounded) {
-    // Apply ground friction
-    const speed = Math.hypot(player.vel.x, player.vel.z);
-    if (speed > 0.001) {
-      const drop = speed * GROUND_FRICTION * dt;
-      const newSpeed = Math.max(0, speed - drop) / speed;
-      player.vel.x *= newSpeed;
-      player.vel.z *= newSpeed;
-    }
+    if (player.sliding) {
+      const speed = Math.hypot(player.vel.x, player.vel.z);
+      if (speed > 0.001) {
+        const drop = speed * SLIDE_FRICTION * dt;
+        const newSpeed = Math.max(0, speed - drop) / speed;
+        player.vel.x *= newSpeed;
+        player.vel.z *= newSpeed;
+      }
+    } else {
+      // Apply ground friction
+      const speed = Math.hypot(player.vel.x, player.vel.z);
+      if (speed > 0.001) {
+        const drop = speed * GROUND_FRICTION * dt;
+        const newSpeed = Math.max(0, speed - drop) / speed;
+        player.vel.x *= newSpeed;
+        player.vel.z *= newSpeed;
+      }
 
-    // Ground acceleration
-    const targetSpeed = player.scoped ? GROUND_MAX_SPEED * 0.58 : GROUND_MAX_SPEED;
-    const currentProj = player.vel.x * wishX + player.vel.z * wishZ;
-    const addSpeed = targetSpeed - currentProj;
-    if (addSpeed > 0) {
-      const accelSpeed = Math.min(GROUND_ACCEL * dt, addSpeed);
-      player.vel.x += accelSpeed * wishX;
-      player.vel.z += accelSpeed * wishZ;
+      // Ground acceleration (reduced max speed when crouching or scoped)
+      const baseMax = player.crouching ? CROUCH_MAX_SPEED : GROUND_MAX_SPEED;
+      const targetSpeed = player.scoped ? baseMax * 0.58 : baseMax;
+      const currentProj = player.vel.x * wishX + player.vel.z * wishZ;
+      const addSpeed = targetSpeed - currentProj;
+      if (addSpeed > 0) {
+        const accelSpeed = Math.min(GROUND_ACCEL * dt, addSpeed);
+        player.vel.x += accelSpeed * wishX;
+        player.vel.z += accelSpeed * wishZ;
+      }
     }
   } else {
     // Air strafe acceleration (preserves high grapple momentum!)
@@ -469,15 +602,18 @@ export function stepPlayerPhysics(
     return surf !== null && player.pos.y >= surf - 0.45;
   });
 
+  const playerHeight =
+    player.crouching || player.sliding ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
+
   // Move X
   player.pos.x += player.vel.x * dt;
-  resolveHorizontalCollisions(player, boxes, 'x');
-  resolveRampHorizontalCollisions(player, ramps, wasOnRamp);
+  resolveHorizontalCollisions(player, boxes, 'x', playerHeight);
+  resolveRampHorizontalCollisions(player, ramps, wasOnRamp, playerHeight);
 
   // Move Z
   player.pos.z += player.vel.z * dt;
-  resolveHorizontalCollisions(player, boxes, 'z');
-  resolveRampHorizontalCollisions(player, ramps, wasOnRamp);
+  resolveHorizontalCollisions(player, boxes, 'z', playerHeight);
+  resolveRampHorizontalCollisions(player, ramps, wasOnRamp, playerHeight);
 
   // Clamp inside outer arena perimeter
   const bound = ARENA_HALF_SIZE - PLAYER_RADIUS - 0.1;
@@ -522,18 +658,18 @@ export function stepPlayerPhysics(
       } else if (
         // Hitting head on underside of bridge/tower/catwalk
         player.vel.y > 0 &&
-        player.pos.y + PLAYER_HEIGHT > b.minY &&
+        player.pos.y + playerHeight > b.minY &&
         player.pos.y < b.minY &&
-        (prevPosY + PLAYER_HEIGHT <= b.minY + 0.25 ||
-          player.pos.y + PLAYER_HEIGHT < b.minY + 1.0)
+        (prevPosY + playerHeight <= b.minY + 0.25 ||
+          player.pos.y + playerHeight < b.minY + 1.0)
       ) {
-        player.pos.y = b.minY - PLAYER_HEIGHT;
+        player.pos.y = b.minY - playerHeight;
         player.vel.y = -1.0;
       }
     }
   }
 
-  // Check ramps (smooth slope traversal)
+  // Check ramps (smooth slope traversal + downhill slide sustain)
   for (let i = 0; i < ramps.length; i++) {
     const ramp = ramps[i];
     const rampY = getRampSurfaceY(player.pos.x, player.pos.z, ramp);
@@ -543,24 +679,44 @@ export function stepPlayerPhysics(
         player.pos.y <= rampY + 0.35 &&
         (prevPosY >= rampY - 0.25 || player.pos.y >= rampY - 1.1)
       ) {
+        const slopeDrop = player.pos.y - rampY;
         player.pos.y = rampY;
         if (player.vel.y < 0) player.vel.y = 0;
         newGrounded = true;
+        if (player.sliding && slopeDrop > 0.01) {
+          const hs = Math.hypot(player.vel.x, player.vel.z);
+          if (hs > 0.1) {
+            const boost = Math.min(SLIDE_MAX_SPEED, hs + slopeDrop * 8.0);
+            player.vel.x = (player.vel.x / hs) * boost;
+            player.vel.z = (player.vel.z / hs) * boost;
+          }
+        }
       }
     }
   }
 
   // Safety floor clamp at y = 0
-  if (player.pos.y < 0) {
+  if (player.pos.y < 0 || (player.pos.y === 0 && player.vel.y <= 0)) {
     player.pos.y = 0;
-    player.vel.y = 0;
+    if (player.vel.y < 0) player.vel.y = 0;
     newGrounded = true;
   }
 
   player.grounded = newGrounded;
   if (!wasGrounded && newGrounded) {
     result.landed = true;
+    // Holding crouch while landing with momentum transitions straight into a slide
+    if (input.crouchHeld && !player.sliding) {
+      if (initiateSlide(player, wishX, wishZ, wishLen)) {
+        result.slid = true;
+      }
+    }
   }
+
+  // Smoothly interpolate camera eye height to current posture
+  const targetEyeHeight = getPostureEyeHeight(player.crouching, player.sliding);
+  const eyeAlpha = 1 - Math.exp(-16 * dt);
+  player.eyeHeight += (targetEyeHeight - player.eyeHeight) * eyeAlpha;
 
   return result;
 }
@@ -568,12 +724,13 @@ export function stepPlayerPhysics(
 function resolveRampHorizontalCollisions(
   player: PlayerState,
   ramps: ArenaRamp[],
-  wasOnRamp: boolean[]
+  wasOnRamp: boolean[],
+  playerHeight: number
 ): void {
   for (let i = 0; i < ramps.length; i++) {
     if (wasOnRamp[i]) continue;
     const r = ramps[i];
-    if (player.pos.y + PLAYER_HEIGHT <= r.lowY + 0.05) continue;
+    if (player.pos.y + playerHeight <= r.lowY + 0.05) continue;
 
     if (
       player.pos.x + PLAYER_RADIUS > r.minX &&
@@ -614,13 +771,14 @@ function resolveRampHorizontalCollisions(
 function resolveHorizontalCollisions(
   player: PlayerState,
   boxes: ArenaBox[],
-  axis: 'x' | 'z'
+  axis: 'x' | 'z',
+  playerHeight: number
 ): void {
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i];
     // Vertical overlap check (allow stepping up 0.45m curbs cleanly)
     if (
-      player.pos.y + PLAYER_HEIGHT <= b.minY + 0.05 ||
+      player.pos.y + playerHeight <= b.minY + 0.05 ||
       player.pos.y >= b.maxY - 0.45
     ) {
       continue;

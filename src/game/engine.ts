@@ -6,7 +6,6 @@ import {
   ARENA_RAMPS,
   BOT_SPAWNS,
   GRAPPLE_POINTS,
-  PLAYER_EYE_HEIGHT,
   PLAYER_SPAWN,
 } from './arenaData';
 import {
@@ -36,9 +35,11 @@ import { SoundEngine } from './audio';
 import {
   applyDamageWithShield,
   BOT_AIM_MAX_RANGE,
+  BOT_BODY_HEIGHT,
   checkBotAimLineOfSight,
   computeAimAssistStep,
   getHealth,
+  getTargetHitboxDimensions,
   MAX_HEALTH,
   RESPAWN_SHIELD_DURATION,
   resolveSniperShot,
@@ -134,6 +135,8 @@ interface RemoteInterpolatedPlayer {
   pitch: number;
   targetPitch: number;
   scoped: boolean;
+  crouching: boolean;
+  sliding: boolean;
   grappleActive: boolean;
   grapplePoint: Vec3 | null;
   alive: boolean;
@@ -144,6 +147,8 @@ interface RemoteInterpolatedPlayer {
   hitFlashTimer: number;
   koTimer: number;
   stridePhase: number;
+  crouchBlend: number;
+  slideBlend: number;
 }
 
 function detectSoftwareWebGL(): boolean {
@@ -180,6 +185,8 @@ export class SkyhookEngine {
     jumpHeld: false,
     jumpJustPressed: false,
     jumpJustReleased: false,
+    crouchHeld: false,
+    crouchJustPressed: false,
   };
   private activeInputs = new Set<string>();
   private scopeKeyHeld = false;
@@ -248,6 +255,7 @@ export class SkyhookEngine {
   private lastKillerGrapple = false;
   private hitstopTimer = 0;
   private cameraShakeTrauma = 0;
+  private cameraRoll = 0;
   private muzzleFlashTimer = 0;
   private hitmarkerTimer = 0;
   private hitmarkerType: 'none' | 'body' | 'head' = 'none';
@@ -610,6 +618,8 @@ export class SkyhookEngine {
             yaw: this.player.yaw,
             pitch: this.player.pitch,
             scoped: false,
+            crouching: this.player.crouching,
+            sliding: this.player.sliding,
             grappleActive: false,
             grapplePoint: null,
             paused: true,
@@ -631,6 +641,8 @@ export class SkyhookEngine {
         yaw: this.player.yaw,
         pitch: this.player.pitch,
         scoped: this.player.scoped,
+        crouching: this.player.crouching,
+        sliding: this.player.sliding,
         grappleActive: this.player.grapple.active,
         grapplePoint: this.player.grapple.point,
         paused: false,
@@ -841,6 +853,8 @@ export class SkyhookEngine {
       remote.targetPitch = mp.pitch;
       remote.scoped = (mp.flags & 1) !== 0;
       const grappleActive = (mp.flags & 2) !== 0;
+      remote.crouching = (mp.flags & 4) !== 0;
+      remote.sliding = (mp.flags & 8) !== 0;
       remote.grappleActive = grappleActive;
       if (grappleActive && mp.grapplePoint) {
         if (!remote.grapplePoint) {
@@ -913,6 +927,10 @@ export class SkyhookEngine {
       remote.targetPitch = spawn.pitch;
       remote.alive = true;
       remote.koTimer = 0;
+      remote.crouching = false;
+      remote.sliding = false;
+      remote.crouchBlend = 0;
+      remote.slideBlend = 0;
       remote.respawnShieldTimer = RESPAWN_SHIELD_DURATION;
       _v1.set(spawn.x, spawn.y + 1.1, spawn.z);
       this.spawnBurst(_v1, 14, remote.isEnemy ? 0xff2846 : 0x38bdf8, 8);
@@ -926,9 +944,17 @@ export class SkyhookEngine {
     if (this.matchMode !== 'multiplayer') return;
 
     if (msg.shooterId === this.mpLocalPlayerId) {
-      this.player.ammo = msg.ammo;
-      this.player.reloading = msg.reloading;
-      this.player.reloadTimer = msg.reloadTimer;
+      const keepRecentLocalReload =
+        msg.fired &&
+        !msg.reloading &&
+        !msg.killed &&
+        this.player.reloading &&
+        this.player.reloadTimer > SNIPER_RELOAD_TIME - 0.5;
+      if (!keepRecentLocalReload) {
+        this.player.ammo = msg.ammo;
+        this.player.reloading = msg.reloading;
+        this.player.reloadTimer = msg.reloadTimer;
+      }
       this.player.boltTimer = msg.boltTimer;
       if (!msg.fired) return;
 
@@ -1123,6 +1149,8 @@ export class SkyhookEngine {
           pitch: p.pitch,
           targetPitch: p.pitch,
           scoped: p.scoped,
+          crouching: p.crouching,
+          sliding: p.sliding,
           grappleActive: p.grappleActive,
           grapplePoint: p.grapplePoint ? { ...p.grapplePoint } : null,
           alive: p.alive,
@@ -1133,6 +1161,8 @@ export class SkyhookEngine {
           hitFlashTimer: 0,
           koTimer: 0,
           stridePhase: 0,
+          crouchBlend: p.crouching ? 1 : 0,
+          slideBlend: p.sliding ? 1 : 0,
         };
         this.remoteStates.set(p.id, state);
         const rig = createRemotePlayerRig(
@@ -1158,6 +1188,8 @@ export class SkyhookEngine {
         existing.targetYaw = p.yaw;
         existing.targetPitch = p.pitch;
         existing.scoped = p.scoped;
+        existing.crouching = p.crouching;
+        existing.sliding = p.sliding;
         existing.grappleActive = p.grappleActive;
         existing.grapplePoint = p.grapplePoint ? { ...p.grapplePoint } : null;
         existing.alive = p.alive;
@@ -1409,17 +1441,25 @@ export class SkyhookEngine {
     this.input.jumpHeld = false;
     this.input.jumpJustPressed = false;
     this.input.jumpJustReleased = false;
+    this.input.crouchHeld = false;
+    this.input.crouchJustPressed = false;
     this.scopeKeyHeld = false;
     this.scopeMouseHeld = false;
     this.scopeToggleLatched = false;
     this.player.scoped = false;
   }
 
-  private isMouse2BoundToOtherAction(): boolean {
+  private isCodeBoundToOtherAction(code: string, exclude: ControlAction): boolean {
+    return Object.entries(this.controls).some(
+      ([action, bound]) => action !== exclude && bound === code
+    );
+  }
+
+  private isCrouchSlideInput(code: string): boolean {
     return (
-      Object.entries(this.controls).some(
-        ([action, code]) => action !== 'scope' && code === 'Mouse2'
-      )
+      code === this.controls.crouchSlide ||
+      ((code === 'KeyC' || code === 'ControlLeft') &&
+        !this.isCodeBoundToOtherAction(code, 'crouchSlide'))
     );
   }
 
@@ -1447,9 +1487,19 @@ export class SkyhookEngine {
       this.idleInspectTriggered = false;
     }
 
+    if (this.isCrouchSlideInput(code)) {
+      preventDefault?.();
+      if (!isRepeat && !this.activeInputs.has(code)) {
+        this.input.crouchJustPressed = true;
+      }
+      this.input.crouchHeld = true;
+      this.idleTimer = 0;
+      this.idleInspectTriggered = false;
+    }
+
     const isScopeInput =
       code === this.controls.scope ||
-      (code === 'Mouse2' && !this.isMouse2BoundToOtherAction());
+      (code === 'Mouse2' && !this.isCodeBoundToOtherAction('Mouse2', 'scope'));
 
     if (isScopeInput) {
       preventDefault?.();
@@ -1518,7 +1568,7 @@ export class SkyhookEngine {
     }
     const isScopeInput =
       code === this.controls.scope ||
-      (code === 'Mouse2' && !this.isMouse2BoundToOtherAction());
+      (code === 'Mouse2' && !this.isCodeBoundToOtherAction('Mouse2', 'scope'));
     if (isScopeInput && !this.toggleSniper) {
       if (code === 'Mouse2') {
         this.scopeMouseHeld = false;
@@ -1528,6 +1578,16 @@ export class SkyhookEngine {
       this.syncScopeState();
     }
     this.activeInputs.delete(code);
+    if (this.isCrouchSlideInput(code)) {
+      let stillHeld = false;
+      for (const activeCode of this.activeInputs) {
+        if (this.isCrouchSlideInput(activeCode)) {
+          stillHeld = true;
+          break;
+        }
+      }
+      this.input.crouchHeld = stillHeld;
+    }
     this.syncDirectionalInput();
   }
 
@@ -1618,7 +1678,7 @@ export class SkyhookEngine {
     if (this.aimAssist && this.matchMode === 'singleplayer') {
       const eyeOrigin: Vec3 = {
         x: this.player.pos.x,
-        y: this.player.pos.y + PLAYER_EYE_HEIGHT,
+        y: this.player.pos.y + this.player.eyeHeight,
         z: this.player.pos.z,
       };
       const aimTargets = this.getAimAssistTargets();
@@ -1779,7 +1839,7 @@ export class SkyhookEngine {
     const wasScoped = this.player.scoped;
     const eyeOrigin: Vec3 = {
       x: this.player.pos.x,
-      y: this.player.pos.y + PLAYER_EYE_HEIGHT,
+      y: this.player.pos.y + this.player.eyeHeight,
       z: this.player.pos.z,
     };
     const aimDir = getLookDirection(this.player.yaw, this.player.pitch);
@@ -1788,6 +1848,7 @@ export class SkyhookEngine {
       if (
         this.mpRole !== 'duelist' ||
         this.player.reloading ||
+        this.player.reloadTimer > 0 ||
         this.player.boltTimer > 0 ||
         this.player.ammo <= 0
       ) {
@@ -1800,6 +1861,7 @@ export class SkyhookEngine {
       if (this.player.ammo === 0) {
         this.player.reloading = true;
         this.player.reloadTimer = SNIPER_RELOAD_TIME;
+        this.syncScopeState();
       }
 
       this.shotsFired += 1;
@@ -1818,6 +1880,8 @@ export class SkyhookEngine {
           id: r.id,
           pos: { x: r.pos.x, y: r.pos.y, z: r.pos.z },
           alive: true,
+          crouching: r.crouching,
+          sliding: r.sliding,
         });
       }
       const previewHit = resolveTargetRayHit(eyeOrigin, aimDir, candidates, ARENA_BOXES);
@@ -1972,7 +2036,7 @@ export class SkyhookEngine {
 
   private handlePlayerDeath(): void {
     this.deaths += 1;
-    this.respawnTimer = 2.0;
+    this.respawnTimer = 3.0;
     this.deathAnimTimer = 0.55;
     this.respawnHudAccum = 0;
     const killerName = this.formatBotName(this.lastDamageBotId);
@@ -2199,6 +2263,7 @@ export class SkyhookEngine {
       this.wasGrounded = this.player.grounded;
       this.input.jumpJustPressed = false;
       this.input.jumpJustReleased = false;
+      this.input.crouchJustPressed = false;
       tickWeaponAndVitals(this.player, dt);
 
       this.mpStateSendAccum += dt;
@@ -2210,6 +2275,8 @@ export class SkyhookEngine {
           yaw: this.player.yaw,
           pitch: this.player.pitch,
           scoped: false,
+          crouching: this.player.crouching,
+          sliding: this.player.sliding,
           grappleActive: false,
           grapplePoint: null,
           paused: true,
@@ -2236,7 +2303,7 @@ export class SkyhookEngine {
       const ease = 1 - Math.pow(1 - t, 3);
       this.camera.position.set(
         this.player.pos.x,
-        this.player.pos.y + PLAYER_EYE_HEIGHT - ease * 1.05,
+        this.player.pos.y + this.player.eyeHeight - ease * 1.05,
         this.player.pos.z
       );
       _euler.set(
@@ -2375,8 +2442,13 @@ export class SkyhookEngine {
 
     this.input.jumpJustPressed = false;
     this.input.jumpJustReleased = false;
+    this.input.crouchJustPressed = false;
 
     if (physRes.jumped) this.sound.playJump();
+    if (physRes.slid) {
+      this.sound.playSlide();
+      this.cameraShakeTrauma = Math.min(1, this.cameraShakeTrauma + 0.08);
+    }
     if (physRes.grappleAttached) {
       this.sound.playGrappleAttach();
       if (this.player.grapple.point) {
@@ -2424,6 +2496,8 @@ export class SkyhookEngine {
       !this.input.left &&
       !this.input.right &&
       !this.input.jumpHeld &&
+      !this.player.crouching &&
+      !this.player.sliding &&
       !this.player.scoped &&
       !this.player.reloading &&
       !this.player.grapple.active &&
@@ -2455,6 +2529,8 @@ export class SkyhookEngine {
           yaw: this.player.yaw,
           pitch: this.player.pitch,
           scoped: this.player.scoped,
+          crouching: this.player.crouching,
+          sliding: this.player.sliding,
           grappleActive: this.player.grapple.active,
           grapplePoint: this.player.grapple.point,
         });
@@ -2464,7 +2540,7 @@ export class SkyhookEngine {
     if (this.aimAssist && this.matchMode === 'singleplayer' && this.inspectTimer <= 0) {
       const eyeOrigin: Vec3 = {
         x: this.player.pos.x,
-        y: this.player.pos.y + PLAYER_EYE_HEIGHT,
+        y: this.player.pos.y + this.player.eyeHeight,
         z: this.player.pos.z,
       };
       const assist = computeAimAssistStep(
@@ -2510,11 +2586,12 @@ export class SkyhookEngine {
     const spawnDropY = (1 - spawnEase) * 3.4;
     const spawnFovBoost = (1 - spawnEase) * 18;
 
+    const slideFovBoost = this.player.sliding ? 5.5 : 0;
     const targetFov = this.player.scoped
       ? 44
       : (this.player.grapple.active
           ? 93
-          : 84 + Math.min(6, speed * 0.2)) + spawnFovBoost;
+          : 84 + Math.min(6, speed * 0.2) + slideFovBoost) + spawnFovBoost;
 
     const prevFov = this.camera.fov;
     this.camera.fov = THREE.MathUtils.damp(prevFov, targetFov, 14, dt);
@@ -2529,12 +2606,14 @@ export class SkyhookEngine {
 
     this.camera.position.set(
       this.player.pos.x,
-      this.player.pos.y + PLAYER_EYE_HEIGHT + spawnDropY + landOffset,
+      this.player.pos.y + this.player.eyeHeight + spawnDropY + landOffset,
       this.player.pos.z
     );
 
     const strafeRoll =
       (this.input.left ? 0.016 : 0) + (this.input.right ? -0.016 : 0);
+    const targetRoll = strafeRoll + (this.player.sliding ? -0.048 : 0);
+    this.cameraRoll = THREE.MathUtils.damp(this.cameraRoll, targetRoll, 12, dt);
     _euler.set(
       THREE.MathUtils.clamp(
         this.player.pitch + this.player.recoilPitch + shakeY,
@@ -2542,7 +2621,7 @@ export class SkyhookEngine {
         Math.PI / 2 - 0.05
       ),
       this.player.yaw + shakeX,
-      strafeRoll,
+      this.cameraRoll,
       'YXZ'
     );
     this.camera.quaternion.setFromEuler(_euler);
@@ -2571,14 +2650,17 @@ export class SkyhookEngine {
         ? -0.09 * Math.sin(reloadProgress * Math.PI)
         : 0;
       const spawnOffsetVm = (1 - spawnEase) * -0.32;
-      const bob = this.player.grounded
-        ? Math.sin(this.elapsedSeconds * 11) * Math.min(1, speed / 14) * 0.014
-        : 0;
+      const bob =
+        this.player.grounded && !this.player.sliding
+          ? Math.sin(this.elapsedSeconds * 11) * Math.min(1, speed / 14) * 0.014
+          : 0;
+      const crouchDip = this.player.sliding ? -0.045 : this.player.crouching ? -0.024 : 0;
+      const slideRoll = this.player.sliding ? -0.18 : 0;
       const recoilZ = this.player.boltTimer > 0.45 ? 0.09 : 0;
 
       const targetX = 0.29 + (0.06 - 0.29) * inspectEnv;
       const targetY =
-        -0.28 + reloadLift + spawnOffsetVm + landOffset * 0.5 + 0.13 * inspectEnv;
+        -0.28 + reloadLift + spawnOffsetVm + landOffset * 0.5 + crouchDip + 0.13 * inspectEnv;
       const targetZ = -0.42 + recoilZ + 0.11 * inspectEnv;
 
       vm.position.x = THREE.MathUtils.damp(vm.position.x, targetX, 16, dt);
@@ -2596,7 +2678,7 @@ export class SkyhookEngine {
         vm.rotation.y = THREE.MathUtils.damp(vm.rotation.y, 0, 14, dt);
         vm.rotation.z = this.player.reloading
           ? 0.28 * Math.sin(reloadProgress * Math.PI)
-          : strafeRoll * 2.4;
+          : THREE.MathUtils.damp(vm.rotation.z, strafeRoll * 2.4 + slideRoll, 12, dt);
       }
 
       // Animate magazine drop/reinsert during reload or mid-inspect mag check
@@ -2656,7 +2738,7 @@ export class SkyhookEngine {
   private updateBots(dt: number): void {
     const playerEye: Vec3 = {
       x: this.player.pos.x,
-      y: this.player.pos.y + PLAYER_EYE_HEIGHT,
+      y: this.player.pos.y + this.player.eyeHeight,
       z: this.player.pos.z,
     };
 
@@ -2957,9 +3039,34 @@ export class SkyhookEngine {
       remote.yaw += dyaw * rotAlpha;
       remote.pitch += (remote.targetPitch - remote.pitch) * rotAlpha;
 
-      // Articulated stride & airborne grapple pose
+      // Articulated stride, crouch, slide, & airborne grapple pose
+      remote.crouchBlend = THREE.MathUtils.damp(
+        remote.crouchBlend,
+        remote.crouching ? 1 : 0,
+        16,
+        dt
+      );
+      remote.slideBlend = THREE.MathUtils.damp(
+        remote.slideBlend,
+        remote.sliding ? 1 : 0,
+        18,
+        dt
+      );
       const moveSpeed = Math.hypot(remote.pos.x - prevX, remote.pos.z - prevZ) / Math.max(dt, 0.001);
-      if (remote.grappleActive || remote.pos.y > 0.35) {
+      if (remote.slideBlend > 0.2) {
+        rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, -1.05, 18, dt);
+        rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, 0.65, 18, dt);
+      } else if (remote.crouchBlend > 0.2) {
+        if (moveSpeed > 0.4) {
+          remote.stridePhase += dt * Math.min(10, 4 + moveSpeed * 0.7);
+          const swing = Math.sin(remote.stridePhase) * 0.28;
+          rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, -0.36 + swing, 16, dt);
+          rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, -0.36 - swing, 16, dt);
+        } else {
+          rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, -0.38, 14, dt);
+          rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, -0.38, 14, dt);
+        }
+      } else if (remote.grappleActive || remote.pos.y > 0.35) {
         rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, 0.35, 12, dt);
         rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, -0.25, 12, dt);
       } else if (moveSpeed > 0.5) {
@@ -2972,10 +3079,17 @@ export class SkyhookEngine {
         rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, 0, 14, dt);
       }
 
+      rig.bodyRoot.position.y = -0.42 * remote.crouchBlend - 0.16 * remote.slideBlend;
+      rig.bodyRoot.rotation.x = 0.38 * remote.slideBlend;
+      const dims = getTargetHitboxDimensions(remote.crouching, remote.sliding);
+      rig.bodyHitboxMesh.scale.y = dims.bodyHeight / BOT_BODY_HEIGHT;
+      rig.bodyHitboxMesh.position.y = dims.bodyHeight / 2;
+      rig.headHitboxMesh.position.y = dims.headCenterY;
+
       rig.markerMesh.rotation.y += dt * 2.4;
       rig.group.position.copy(remote.pos);
       rig.group.rotation.y = remote.yaw;
-      rig.upperBody.rotation.x = remote.pitch * 0.65;
+      rig.upperBody.rotation.x = remote.pitch * 0.65 - 0.24 * remote.slideBlend;
 
       if (remote.grappleActive && remote.grapplePoint) {
         _v1.set(remote.pos.x, remote.pos.y + 1.25, remote.pos.z);
@@ -3118,7 +3232,7 @@ export class SkyhookEngine {
   private emitHud(): void {
     const eye: Vec3 = {
       x: this.player.pos.x,
-      y: this.player.pos.y + PLAYER_EYE_HEIGHT,
+      y: this.player.pos.y + this.player.eyeHeight,
       z: this.player.pos.z,
     };
     const dir = getLookDirection(this.player.yaw, this.player.pitch);
@@ -3258,6 +3372,8 @@ export class SkyhookEngine {
       grappleCooldown: this.player.grapple.cooldown,
       speed: Math.round(speed),
       grounded: this.player.grounded,
+      crouching: this.player.crouching,
+      sliding: this.player.sliding,
       eliminations: this.eliminations,
       deaths: this.deaths,
       shotsFired: this.shotsFired,

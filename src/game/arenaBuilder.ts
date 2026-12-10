@@ -67,6 +67,7 @@ export interface BotVisualRig {
 
 export interface RemotePlayerRig {
   group: THREE.Group;
+  bodyRoot: THREE.Group;
   upperBody: THREE.Group;
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
@@ -80,6 +81,8 @@ export interface RemotePlayerRig {
   shieldAura: THREE.Mesh;
   shadowDisc: THREE.Mesh;
   hitboxGroup: THREE.Group;
+  bodyHitboxMesh: THREE.Mesh;
+  headHitboxMesh: THREE.Mesh;
   grappleLine: THREE.Mesh;
   grappleTip: THREE.Mesh;
 }
@@ -1349,14 +1352,16 @@ export function createRemotePlayerRig(
       'body',
       false
     );
-    group.add(legGroup);
+    bodyRoot.add(legGroup);
   };
+  const bodyRoot = new THREE.Group();
+  group.add(bodyRoot);
   buildLeg(leftLeg, -1);
   buildLeg(rightLeg, 1);
 
   // Pelvis & tactical utility belt
   addOutlinedPart(
-    group,
+    bodyRoot,
     geos.pelvis,
     armorMat,
     0,
@@ -1371,12 +1376,12 @@ export function createRemotePlayerRig(
   );
   const beltTrim = new THREE.Mesh(geos.beltTrim, trimMat);
   beltTrim.position.set(0, 0.94, 0);
-  group.add(beltTrim);
+  bodyRoot.add(beltTrim);
   accentParts.push(beltTrim);
 
   // 2. Upper Body Pivot (tilts vertically with aim pitch; -Z is forward)
   upperBody.position.y = 1.02;
-  group.add(upperBody);
+  bodyRoot.add(upperBody);
 
   // Tapered Chest Rig & Sternum Core (primary shadow caster for silhouette)
   addOutlinedPart(
@@ -1545,7 +1550,7 @@ export function createRemotePlayerRig(
     })
   );
   markerMesh.position.y = 2.28;
-  group.add(markerMesh);
+  bodyRoot.add(markerMesh);
 
   // 0.5s Respawn protection cyan energy shield shell
   const shieldAura = new THREE.Mesh(
@@ -1560,7 +1565,7 @@ export function createRemotePlayerRig(
   );
   shieldAura.position.y = 1.0;
   shieldAura.visible = false;
-  group.add(shieldAura);
+  bodyRoot.add(shieldAura);
 
   // Contact shadow disc
   const shadowDisc = new THREE.Mesh(
@@ -1633,6 +1638,7 @@ export function createRemotePlayerRig(
 
   return {
     group,
+    bodyRoot,
     upperBody,
     leftLeg,
     rightLeg,
@@ -1646,6 +1652,8 @@ export function createRemotePlayerRig(
     shieldAura,
     shadowDisc,
     hitboxGroup,
+    bodyHitboxMesh,
+    headHitboxMesh,
     grappleLine,
     grappleTip,
   };

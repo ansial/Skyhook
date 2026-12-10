@@ -52,6 +52,7 @@ export class SoundEngine {
   private rawBuffers: Partial<Record<CustomSfxKey, ArrayBuffer>> = {};
   private decodedBuffers: Partial<Record<CustomSfxKey, AudioBuffer>> = {};
   private activeInspectSource: AudioBufferSourceNode | null = null;
+  private slideNoiseBuffer: AudioBuffer | null = null;
   private preloadStarted = false;
   private decodeStarted = false;
 
@@ -253,6 +254,41 @@ export class SoundEngine {
 
   public playJump(): void {
     // Optional pending user SFX: jump
+  }
+
+  public playSlide(): void {
+    const ch = this.ensureChannel('game');
+    if (!ch) return;
+    const { ctx, out } = ch;
+    const duration = 0.34;
+    if (!this.slideNoiseBuffer || this.slideNoiseBuffer.sampleRate !== ctx.sampleRate) {
+      const length = Math.max(1, Math.floor(ctx.sampleRate * duration));
+      const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < length; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      this.slideNoiseBuffer = buffer;
+    }
+
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.slideNoiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(1.6, now);
+    filter.frequency.setValueAtTime(980, now);
+    filter.frequency.exponentialRampToValueAtTime(240, now + duration);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.28, now + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    src.connect(filter).connect(gain).connect(out);
+    src.start(now);
+    src.stop(now + duration);
   }
 
   public playLanding(): void {

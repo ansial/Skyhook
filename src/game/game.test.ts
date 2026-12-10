@@ -5,13 +5,18 @@ import {
   ARENA_RAMPS,
   BOT_SPAWNS,
   GRAPPLE_POINTS,
+  PLAYER_CROUCH_EYE_HEIGHT,
+  PLAYER_EYE_HEIGHT,
+  PLAYER_SLIDE_EYE_HEIGHT,
   PLAYER_SPAWN,
 } from './arenaData';
 import {
   createInitialPlayer,
+  CROUCH_MAX_SPEED,
   findGrappleTarget,
   getLookDirection,
   GRAPPLE_MAX_RANGE,
+  SLIDE_BOOST_SPEED,
   stepPlayerPhysics,
 } from './physics';
 import {
@@ -25,9 +30,11 @@ import {
   regenHalfMissingHealth,
   RESPAWN_SHIELD_DURATION,
   resolveSniperShot,
+  resolveTargetRayHit,
   setHealth,
   SNIPER_BODY_DAMAGE,
   SNIPER_HEAD_DAMAGE,
+  SNIPER_RELOAD_TIME,
   startSniperReload,
   tickWeaponAndVitals,
 } from './combat';
@@ -83,6 +90,8 @@ function emptyInput(): InputState {
     jumpHeld: false,
     jumpJustPressed: false,
     jumpJustReleased: false,
+    crouchHeld: false,
+    crouchJustPressed: false,
   };
 }
 
@@ -249,7 +258,8 @@ test('200 HP bit storage: bodyshots deal 100, headshots deal 200, kills regen ha
   assert.equal(player.reloading, false);
 });
 
-test('10-round mag reload completes in 1.32s and bit-health regen handles odd missing amounts cleanly', () => {
+test('10-round mag reload completes in 3.5s, blocks shooting while reloading, and bit-health regen handles odd missing amounts cleanly', () => {
+  assert.equal(SNIPER_RELOAD_TIME, 3.5);
   const player = createInitialPlayer(PLAYER_SPAWN);
   assert.equal(player.maxAmmo, 10);
   assert.equal(player.ammo, 10);
@@ -257,11 +267,39 @@ test('10-round mag reload completes in 1.32s and bit-health regen handles odd mi
   assert.equal(startSniperReload(player), true);
   assert.equal(player.reloading, true);
 
-  tickWeaponAndVitals(player, 1.1);
-  assert.equal(player.reloading, true, 'Reload should still be in progress at 1.1s');
-  tickWeaponAndVitals(player, 0.25);
-  assert.equal(player.reloading, false, 'Reload should complete by 1.35s (1.32s duration)');
+  tickWeaponAndVitals(player, 2.0);
+  assert.equal(player.reloading, true, 'Reload should still be in progress at 2.0s');
+
+  // Cannot shoot while reloading
+  const blockedEye = { x: player.pos.x, y: player.pos.y + 1.75, z: player.pos.z };
+  const blockedDir = getLookDirection(player.yaw, player.pitch);
+  const blockedShot = resolveSniperShot(player, blockedEye, blockedDir, [], []);
+  assert.equal(blockedShot.fired, false, 'Player cannot shoot while reloading');
+  assert.equal(player.ammo, 2, 'Ammo should not be consumed during reload');
+
+  tickWeaponAndVitals(player, 1.55);
+  assert.equal(player.reloading, false, 'Reload should complete by 3.55s (3.5s duration)');
   assert.equal(player.ammo, 10);
+
+  // Multiplayer server also uses 3.5s reload and blocks shooting during reload
+  const store = new MultiplayerRoomStore();
+  const created = store.createRoom('p1', 'Host');
+  store.joinRoom(created.room.code, 'p2', 'Guest');
+  store.setReady('p1', true);
+  store.setReady('p2', true);
+  store.startMatch('p1');
+  store.tick(DUEL_RESPAWN_SHIELD_SEC + 0.1);
+  store.handleShot('p1', blockedEye, blockedDir, false, false);
+  store.tick(0.8);
+  assert.equal(store.handleReloadStart('p1'), true);
+  store.tick(2.2);
+  const mpBlocked = store.handleShot('p1', blockedEye, blockedDir, false, false);
+  assert.ok(mpBlocked !== null);
+  assert.equal(mpBlocked!.fired, false, 'Multiplayer player cannot shoot at 2.2s into 3.5s reload');
+  store.tick(1.4);
+  const mpReady = store.handleShot('p1', blockedEye, blockedDir, false, false);
+  assert.ok(mpReady !== null);
+  assert.equal(mpReady!.fired, true, 'Multiplayer player can shoot once 3.5s reload finishes');
 
   setHealth(player, 151); // missing 49 -> 49 >> 1 = 24
   const healed = regenHalfMissingHealth(player);
@@ -801,7 +839,9 @@ test('lobby gamemodes support 1v1 DUELS, TEAM DEATHMATCH (no friendly fire, FT25
   assert.equal(ffaShot.killed, true);
   assert.equal(ffaShot.room?.players.find((p) => p.id === 'p1')?.kills, 1);
 
-  // Respawn in FFA uses DUEL_RESPAWN_DELAY_SEC
+  // Respawn in FFA uses DUEL_RESPAWN_DELAY_SEC (3s across all modes)
+  assert.equal(DUEL_RESPAWN_DELAY_SEC, 3);
+  assert.equal(DUEL_ROUND_REDEPLOY_DELAY_SEC, 3);
   const ffaRespawn = store.tick(DUEL_RESPAWN_DELAY_SEC + 0.1);
   assert.equal(ffaRespawn[0].respawned.length, 1);
   assert.equal(ffaRespawn[0].respawned[0].playerId, 'p3');
@@ -1062,4 +1102,187 @@ test('server-side gravity drops paused airborne multiplayer player to ground whe
   assert.equal(p1.grapplePoint, null);
   assert.ok(p1.pos.y <= 0.05, `Paused player should land on the floor (y=${p1.pos.y})`);
 });
+
+test('crouch lowers speed/eye height, respects overhead ceiling clearance, and sprint-crouch triggers slide + slide-jump', () => {
+  // 1. Crouching caps speed to CROUCH_MAX_SPEED and prevents standing under a 1.5m lintel
+  const lowRoofBoxes = [
+    {
+      id: 'low-ceiling',
+      minX: -4,
+      maxX: 4,
+      minY: 1.5,
+      maxY: 3.0,
+      minZ: -3,
+      maxZ: 3,
+      style: 'neutral' as const,
+    },
+  ];
+  const crouchPlayer = createInitialPlayer({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0 });
+  const crouchWalk = emptyInput();
+  crouchWalk.forward = true;
+  crouchWalk.crouchHeld = true;
+  crouchWalk.crouchJustPressed = true;
+  stepPlayerPhysics(crouchPlayer, crouchWalk, lowRoofBoxes, [], [], 1 / 60);
+  crouchWalk.crouchJustPressed = false;
+  for (let i = 0; i < 45; i++) {
+    stepPlayerPhysics(crouchPlayer, crouchWalk, lowRoofBoxes, [], [], 1 / 60);
+  }
+  assert.equal(crouchPlayer.crouching, true);
+  assert.equal(crouchPlayer.sliding, false);
+  assert.ok(
+    Math.hypot(crouchPlayer.vel.x, crouchPlayer.vel.z) <= CROUCH_MAX_SPEED + 0.05,
+    'Crouch walk speed should cap cleanly'
+  );
+  assert.ok(
+    crouchPlayer.eyeHeight < PLAYER_EYE_HEIGHT - 0.4,
+    `Crouched eye height should drop toward ${PLAYER_CROUCH_EYE_HEIGHT} (got ${crouchPlayer.eyeHeight})`
+  );
+
+  // Release crouch while still directly under the 1.5m roof -> stays crouched until walking clear
+  crouchPlayer.pos = { x: 0, y: 0, z: 0 };
+  const releaseUnderRoof = emptyInput();
+  stepPlayerPhysics(crouchPlayer, releaseUnderRoof, lowRoofBoxes, [], [], 1 / 60);
+  assert.equal(
+    crouchPlayer.crouching,
+    true,
+    'Player must stay crouched when ceiling prevents standing'
+  );
+
+  // Move out from under the low ceiling -> stands back up
+  crouchPlayer.pos = { x: 0, y: 0, z: -8 };
+  for (let i = 0; i < 20; i++) {
+    stepPlayerPhysics(crouchPlayer, releaseUnderRoof, lowRoofBoxes, [], [], 1 / 60);
+  }
+  assert.equal(crouchPlayer.crouching, false);
+  assert.ok(crouchPlayer.eyeHeight > PLAYER_EYE_HEIGHT - 0.1);
+
+  // 2. Sprint + Crouch triggers slide boost and slide-jump preserves momentum
+  const slidePlayer = createInitialPlayer({ x: 0, y: 0, z: 20, yaw: 0, pitch: 0 });
+  const sprintInput = emptyInput();
+  sprintInput.forward = true;
+  for (let i = 0; i < 30; i++) {
+    stepPlayerPhysics(slidePlayer, sprintInput, [], [], [], 1 / 60);
+  }
+  const triggerSlideInput = emptyInput();
+  triggerSlideInput.forward = true;
+  triggerSlideInput.crouchHeld = true;
+  triggerSlideInput.crouchJustPressed = true;
+  const slideRes = stepPlayerPhysics(slidePlayer, triggerSlideInput, [], [], [], 1 / 60);
+  assert.equal(slideRes.slid, true);
+  assert.equal(slidePlayer.sliding, true);
+  const slideSpeed = Math.hypot(slidePlayer.vel.x, slidePlayer.vel.z);
+  assert.ok(
+    slideSpeed >= SLIDE_BOOST_SPEED * 0.95,
+    `Slide should boost speed close to ${SLIDE_BOOST_SPEED} after one friction tick (got ${slideSpeed})`
+  );
+
+  triggerSlideInput.crouchJustPressed = false;
+  for (let i = 0; i < 10; i++) {
+    stepPlayerPhysics(slidePlayer, triggerSlideInput, [], [], [], 1 / 60);
+  }
+  assert.ok(
+    slidePlayer.eyeHeight < PLAYER_CROUCH_EYE_HEIGHT,
+    `Slide eye height should dip toward ${PLAYER_SLIDE_EYE_HEIGHT} (got ${slidePlayer.eyeHeight})`
+  );
+
+  // Jump out of slide -> jump bonus & slide ends
+  const speedBeforeJump = Math.hypot(slidePlayer.vel.x, slidePlayer.vel.z);
+  const slideJumpInput = emptyInput();
+  slideJumpInput.forward = true;
+  slideJumpInput.crouchHeld = true;
+  slideJumpInput.jumpHeld = true;
+  slideJumpInput.jumpJustPressed = true;
+  const jumpRes = stepPlayerPhysics(slidePlayer, slideJumpInput, [], [], [], 1 / 60);
+  assert.equal(jumpRes.jumped, true);
+  assert.equal(slidePlayer.sliding, false);
+  assert.ok(Math.hypot(slidePlayer.vel.x, slidePlayer.vel.z) > speedBeforeJump);
+
+  // 3. Holding crouch mid-air triggers slide upon landing with speed
+  const airSlidePlayer = createInitialPlayer({ x: 0, y: 4, z: 0, yaw: 0, pitch: 0 });
+  airSlidePlayer.grounded = false;
+  airSlidePlayer.vel = { x: 0, y: -6, z: -13 };
+  const holdCrouchAir = emptyInput();
+  holdCrouchAir.forward = true;
+  holdCrouchAir.crouchHeld = true;
+  let landedWithSlide = false;
+  for (let i = 0; i < 40; i++) {
+    const r = stepPlayerPhysics(airSlidePlayer, holdCrouchAir, [], [], [], 1 / 60);
+    if (r.slid) {
+      landedWithSlide = true;
+      break;
+    }
+  }
+  assert.equal(landedWithSlide, true, 'Holding crouch in air should initiate slide on landing');
+});
+
+test('multiplayer syncs crouch/slide flags and lowers head & body hitboxes accurately', () => {
+  // Hitbox scaling test: horizontal ray at y=1.85 (still inside standing head radius 1.62+0.36=1.98)
+  const shooterEye = { x: 0, y: 1.85, z: 12 };
+  const straightDir = getLookDirection(0, 0);
+
+  // Standing enemy at z=0 gets headshot; crouching or sliding enemy ducks underneath
+  const standingHit = resolveTargetRayHit(
+    shooterEye,
+    straightDir,
+    [{ id: 't1', pos: { x: 0, y: 0, z: 0 }, alive: true, crouching: false, sliding: false }],
+    []
+  );
+  assert.equal(standingHit.targetId, 't1');
+  assert.equal(standingHit.headshot, true);
+
+  const duckedUnder = resolveTargetRayHit(
+    shooterEye,
+    straightDir,
+    [{ id: 't1', pos: { x: 0, y: 0, z: 0 }, alive: true, crouching: true, sliding: false }],
+    []
+  );
+  assert.equal(duckedUnder.targetId, null, 'Standing-head-height ray should pass over crouched target');
+
+  const crouchHeadAim = getLookDirection(0, Math.atan2(1.05 - 1.85, 12));
+  const crouchedHeadHit = resolveTargetRayHit(
+    shooterEye,
+    crouchHeadAim,
+    [{ id: 't1', pos: { x: 0, y: 0, z: 0 }, alive: true, crouching: true, sliding: false }],
+    []
+  );
+  assert.equal(crouchedHeadHit.targetId, 't1');
+  assert.equal(crouchedHeadHit.headshot, true);
+
+  const slideHeadAim = getLookDirection(0, Math.atan2(0.82 - 1.85, 12));
+  const slideHeadHit = resolveTargetRayHit(
+    shooterEye,
+    slideHeadAim,
+    [{ id: 't1', pos: { x: 0, y: 0, z: 0 }, alive: true, crouching: true, sliding: true }],
+    []
+  );
+  assert.equal(slideHeadHit.targetId, 't1');
+  assert.equal(slideHeadHit.headshot, true);
+
+  // Compact stateSync flag encoding (bit 2 = crouching, bit 3 = sliding)
+  const store = new MultiplayerRoomStore();
+  const c = store.createRoom('p1', 'Host');
+  store.joinRoom(c.room.code, 'p2', 'Guest');
+  store.setReady('p1', true);
+  store.setReady('p2', true);
+  store.startMatch('p1');
+
+  store.updatePlayerState('p1', {
+    pos: { x: 1, y: 0, z: -2 },
+    vel: { x: 0, y: 0, z: -18 },
+    yaw: 0,
+    pitch: 0,
+    scoped: false,
+    crouching: true,
+    sliding: true,
+    grappleActive: false,
+    grapplePoint: null,
+  });
+
+  const syncUpdates = store.tickAuthoritative(0.05);
+  const p1Motion = syncUpdates[0]?.stateSync?.players.find((p) => p.id === 'p1');
+  assert.ok(p1Motion);
+  assert.equal((p1Motion!.flags & 4) !== 0, true, 'Crouching flag bit must be set');
+  assert.equal((p1Motion!.flags & 8) !== 0, true, 'Sliding flag bit must be set');
+});
+
 

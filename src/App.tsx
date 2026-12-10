@@ -33,6 +33,8 @@ const INITIAL_HUD: HudSnapshot = {
   grappleActive: false,
   grappleCanAttach: false,
   grappleCooldown: 0,
+  crouching: false,
+  sliding: false,
   speed: 0,
   grounded: true,
   eliminations: 0,

@@ -5,13 +5,26 @@ export const MAX_HEALTH = 200;
 export const SNIPER_BODY_DAMAGE = 100;
 export const SNIPER_HEAD_DAMAGE = 200;
 export const SNIPER_BOLT_TIME = 0.72;
-export const SNIPER_RELOAD_TIME = 1.32;
+export const SNIPER_RELOAD_TIME = 3.5;
 export const SNIPER_MAX_RANGE = 220;
 
 export const BOT_HEAD_CENTER_Y = 1.62;
 export const BOT_HEAD_RADIUS = 0.36;
 export const BOT_BODY_RADIUS = 0.56;
 export const BOT_BODY_HEIGHT = 1.55;
+
+export function getTargetHitboxDimensions(
+  crouching = false,
+  sliding = false
+): { headCenterY: number; bodyHeight: number } {
+  if (sliding) {
+    return { headCenterY: 0.82, bodyHeight: 0.8 };
+  }
+  if (crouching) {
+    return { headCenterY: 1.05, bodyHeight: 1.02 };
+  }
+  return { headCenterY: BOT_HEAD_CENTER_Y, bodyHeight: BOT_BODY_HEIGHT };
+}
 
 export function getHealth(entity: { hpBits: Uint8Array }): number {
   return entity.hpBits[0];
@@ -243,7 +256,12 @@ export function resolveSniperShot(
   bots: BotEntity[],
   boxes: ArenaBox[]
 ): ShotResolution {
-  if (player.reloading || player.boltTimer > 0 || player.ammo <= 0) {
+  if (
+    player.reloading ||
+    player.reloadTimer > 0 ||
+    player.boltTimer > 0 ||
+    player.ammo <= 0
+  ) {
     return {
       fired: false,
       hitBotId: null,
@@ -379,7 +397,9 @@ export function resolveSniperShot(
 }
 
 export function startSniperReload(player: PlayerState): boolean {
-  if (player.reloading || player.ammo >= player.maxAmmo) return false;
+  if (player.reloading || player.reloadTimer > 0 || player.ammo >= player.maxAmmo) {
+    return false;
+  }
   player.reloading = true;
   player.reloadTimer = SNIPER_RELOAD_TIME;
   player.scoped = false;
@@ -529,6 +549,8 @@ export interface TargetRayCandidate {
   id: string;
   pos: Vec3;
   alive: boolean;
+  crouching?: boolean;
+  sliding?: boolean;
 }
 
 export interface TargetRayHitResult {
@@ -553,10 +575,11 @@ export function resolveTargetRayHit(
   for (let i = 0; i < targets.length; i++) {
     const target = targets[i];
     if (!target.alive) continue;
+    const dims = getTargetHitboxDimensions(target.crouching, target.sliding);
 
     const headCenter: Vec3 = {
       x: target.pos.x,
-      y: target.pos.y + BOT_HEAD_CENTER_Y,
+      y: target.pos.y + dims.headCenterY,
       z: target.pos.z,
     };
     const headT = intersectRaySphere(eyeOrigin, aimDir, headCenter, BOT_HEAD_RADIUS);
@@ -572,7 +595,7 @@ export function resolveTargetRayHit(
       aimDir,
       target.pos,
       BOT_BODY_RADIUS,
-      BOT_BODY_HEIGHT
+      dims.bodyHeight
     );
     if (bodyT !== null && bodyT < bestDist) {
       bestDist = bodyT;
@@ -592,10 +615,11 @@ export function resolveTargetRayHit(
     for (let i = 0; i < targets.length; i++) {
       const target = targets[i];
       if (!target.alive) continue;
+      const dims = getTargetHitboxDimensions(target.crouching, target.sliding);
 
       const headCenter: Vec3 = {
         x: target.pos.x,
-        y: target.pos.y + BOT_HEAD_CENTER_Y,
+        y: target.pos.y + dims.headCenterY,
         z: target.pos.z,
       };
       const hx = headCenter.x - eyeOrigin.x;
@@ -635,7 +659,7 @@ export function resolveTargetRayHit(
         }
       }
 
-      const midY = target.pos.y + BOT_BODY_HEIGHT * 0.55;
+      const midY = target.pos.y + dims.bodyHeight * 0.55;
       const bx = target.pos.x - eyeOrigin.x;
       const by = midY - eyeOrigin.y;
       const bz = target.pos.z - eyeOrigin.z;
@@ -646,8 +670,8 @@ export function resolveTargetRayHit(
         const rayY = eyeOrigin.y + aimDir.y * tBody;
         const rayZ = eyeOrigin.z + aimDir.z * tBody;
         const clampedY = Math.max(
-          target.pos.y + 0.25,
-          Math.min(target.pos.y + BOT_BODY_HEIGHT - 0.1, rayY)
+          target.pos.y + 0.2,
+          Math.min(target.pos.y + dims.bodyHeight - 0.08, rayY)
         );
         const perpBody = Math.hypot(
           target.pos.x - rayX,

@@ -57,7 +57,8 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   const hpPct = Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100));
   const ghostPct = Math.max(0, Math.min(100, (ghostHp / hud.maxHp) * 100));
-  const crosshairGap = Math.min(22, 6 + hud.speed * 0.45);
+  const postureGapOffset = hud.sliding ? 3.5 : hud.crouching ? -2.2 : 0;
+  const crosshairGap = Math.max(4, Math.min(24, 6 + hud.speed * 0.45 + postureGapOffset));
 
   return (
     <div
@@ -68,6 +69,8 @@ export const GameHud: React.FC<GameHudProps> = ({
       data-role={hud.multiplayerRole ?? 'solo'}
       data-scoped={hud.scoped ? 'true' : 'false'}
       data-grapple={hud.grappleActive ? 'true' : 'false'}
+      data-crouching={hud.crouching ? 'true' : 'false'}
+      data-sliding={hud.sliding ? 'true' : 'false'}
       data-inspecting={hud.inspecting ? 'true' : 'false'}
       data-toggle-sniper={hud.toggleSniper ? 'true' : 'false'}
       data-show-hitboxes={hud.showHitboxes ? 'true' : 'false'}
@@ -665,24 +668,33 @@ export const GameHud: React.FC<GameHudProps> = ({
         data-testid="hud-ammo-card"
         className="fixed bottom-3 right-3 sm:bottom-6 sm:right-6 flex flex-col items-end gap-1.5 sm:gap-2 bg-slate-950/80 border border-slate-700/75 rounded-md px-2.5 py-2 sm:px-4 sm:py-3 shadow-md"
       >
-        {/* Airspeed & Grapple status line */}
+        {/* Airspeed, Posture & Grapple status line */}
         <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs font-mono-hud text-slate-200">
           <span>{hud.speed} m/s</span>
           <span aria-hidden="true" className="text-slate-500">/</span>
           <span
+            data-testid="hud-posture-status"
             className={
-              hud.grappleActive
+              hud.sliding
                 ? 'text-amber-300 font-bold'
-                : hud.grounded
-                  ? 'text-slate-300'
-                  : 'text-sky-300 font-bold'
+                : hud.grappleActive
+                  ? 'text-amber-300 font-bold'
+                  : hud.crouching
+                    ? 'text-sky-300 font-bold'
+                    : hud.grounded
+                      ? 'text-slate-300'
+                      : 'text-sky-300 font-bold'
             }
           >
-            {hud.grappleActive
-              ? 'Grappling'
-              : hud.grounded
-                ? `${formatControlCode(hud.controls.jumpGrapple)}: Jump`
-                : `${formatControlCode(hud.controls.jumpGrapple)}: Grapple`}
+            {hud.sliding
+              ? t('hud_sliding')
+              : hud.grappleActive
+                ? 'Grappling'
+                : hud.crouching
+                  ? t('hud_crouching')
+                  : hud.grounded
+                    ? `${formatControlCode(hud.controls.jumpGrapple)}: Jump`
+                    : `${formatControlCode(hud.controls.jumpGrapple)}: Grapple`}
           </span>
         </div>
 
@@ -730,7 +742,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         )}
 
         <div className="hidden sm:block text-[11px] text-slate-300">
-          {hud.toggleSniper ? 'Toggle' : 'Hold'} {formatControlCode(hud.controls.scope)} / RMB Scope · {formatControlCode(hud.controls.shoot)} Shoot · {formatControlCode(hud.controls.reload)} Reload · {formatControlCode(hud.controls.inspect)} Inspect
+          {formatControlCode(hud.controls.crouchSlide)}: {t('hud_crouch_slide_label')} · {hud.toggleSniper ? 'Toggle' : 'Hold'} {formatControlCode(hud.controls.scope)} / RMB Scope · {formatControlCode(hud.controls.shoot)} Shoot · {formatControlCode(hud.controls.reload)} Reload · {formatControlCode(hud.controls.inspect)} Inspect
         </div>
       </div>
       )}

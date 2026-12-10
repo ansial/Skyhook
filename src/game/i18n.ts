@@ -41,6 +41,9 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     hud_jump_hint: 'Space: Jump',
     hud_slide_hint: 'Shift: Slide',
     hud_grapple_hint: 'E/F: Grapple',
+    hud_crouching: 'Crouching',
+    hud_sliding: 'Sliding',
+    hud_crouch_slide_label: 'Crouch / Slide',
 
     // Pause Modal
     pause_title: 'Match Paused',
@@ -172,6 +175,9 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     hud_jump_hint: 'Boşluk: Zıpla',
     hud_slide_hint: 'Shift: Kay',
     hud_grapple_hint: 'E/F: Kanca',
+    hud_crouching: 'Eğiliyor',
+    hud_sliding: 'Kayıyor',
+    hud_crouch_slide_label: 'Eğil / Kay',
 
     // Pause Modal
     pause_title: 'Oyun Duraklatıldı',
@@ -303,6 +309,9 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     hud_jump_hint: 'Espacio: Saltar',
     hud_slide_hint: 'Shift: Deslizar',
     hud_grapple_hint: 'E/F: Gancho',
+    hud_crouching: 'Agachado',
+    hud_sliding: 'Deslizando',
+    hud_crouch_slide_label: 'Agacharse / Deslizar',
 
     // Pause Modal
     pause_title: 'Partida en Pausa',
@@ -434,6 +443,9 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     hud_jump_hint: 'Leertaste: Sprung',
     hud_slide_hint: 'Umschalttaste: Rutschen',
     hud_grapple_hint: 'E/F: Enterhaken',
+    hud_crouching: 'Geduckt',
+    hud_sliding: 'Rutschen',
+    hud_crouch_slide_label: 'Ducken / Rutschen',
 
     // Pause Modal
     pause_title: 'Spiel Pausiert',
@@ -565,6 +577,9 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     hud_jump_hint: 'Espace: Sauter',
     hud_slide_hint: 'Shift: Glisser',
     hud_grapple_hint: 'E/F: Grappin',
+    hud_crouching: 'Accroupi',
+    hud_sliding: 'Glissade',
+    hud_crouch_slide_label: 'Accroupir / Glisser',
 
     // Pause Modal
     pause_title: 'Partie en Pause',

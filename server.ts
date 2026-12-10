@@ -339,6 +339,8 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
           scoped: msg.scoped,
           grappleActive: msg.grappleActive,
           grapplePoint: msg.grapplePoint,
+          crouching: Boolean(msg.crouching),
+          sliding: Boolean(msg.sliding),
           paused: Boolean(msg.paused),
         },
         now

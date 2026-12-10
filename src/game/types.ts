@@ -80,6 +80,12 @@ export interface PlayerState {
   reloadTimer: number;
   boltTimer: number;
   recoilPitch: number;
+  crouching: boolean;
+  sliding: boolean;
+  slideTimer: number;
+  slideCooldown: number;
+  slideDir: Vec3;
+  eyeHeight: number;
 }
 
 export interface InputState {
@@ -90,6 +96,8 @@ export interface InputState {
   jumpHeld: boolean;
   jumpJustPressed: boolean;
   jumpJustReleased: boolean;
+  crouchHeld: boolean;
+  crouchJustPressed: boolean;
 }
 
 export interface RayHit {
@@ -452,6 +460,7 @@ export type ControlAction =
   | 'moveLeft'
   | 'moveRight'
   | 'jumpGrapple'
+  | 'crouchSlide'
   | 'scope'
   | 'shoot'
   | 'reload'
@@ -473,6 +482,8 @@ export interface HudSnapshot {
   grappleActive: boolean;
   grappleCanAttach: boolean;
   grappleCooldown: number;
+  crouching: boolean;
+  sliding: boolean;
   speed: number;
   grounded: boolean;
   eliminations: number;

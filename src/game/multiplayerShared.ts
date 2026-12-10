@@ -2,6 +2,7 @@ import {
   ARENA_BOXES,
   ARENA_HALF_SIZE,
   ARENA_RAMPS,
+  getPostureEyeHeight,
   GRAPPLE_POINTS,
   PLAYER_EYE_HEIGHT,
 } from './arenaData.ts';
@@ -24,8 +25,8 @@ export const TDM_KILL_LIMIT = 25;
 export const FFA_KILL_LIMIT = 15;
 export const DUEL_DURATION_SEC = 300;
 export const LOBBY_IDLE_TIMEOUT_SEC = 180;
-export const DUEL_RESPAWN_DELAY_SEC = 2.5;
-export const DUEL_ROUND_REDEPLOY_DELAY_SEC = 0.85;
+export const DUEL_RESPAWN_DELAY_SEC = 3.0;
+export const DUEL_ROUND_REDEPLOY_DELAY_SEC = 3.0;
 export const DUEL_RESPAWN_SHIELD_SEC = RESPAWN_SHIELD_DURATION;
 export const ROOM_CODE_LENGTH = 6;
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -195,6 +196,8 @@ export interface MultiplayerPlayerSummary {
   scoped: boolean;
   grappleActive: boolean;
   grapplePoint: Vec3 | null;
+  crouching: boolean;
+  sliding: boolean;
 }
 
 export interface MultiplayerKillEvent {
@@ -276,6 +279,8 @@ export type ClientWsMessage =
       scoped: boolean;
       grappleActive: boolean;
       grapplePoint: Vec3 | null;
+      crouching?: boolean;
+      sliding?: boolean;
       paused?: boolean;
     }
   | {
@@ -294,7 +299,7 @@ export interface CompactPlayerMotion {
   vel: [number, number, number];
   yaw: number;
   pitch: number;
-  flags: number; // bit 0 = scoped, bit 1 = grappleActive
+  flags: number; // bit 0 = scoped, bit 1 = grappleActive, bit 2 = crouching, bit 3 = sliding
   grapplePoint?: [number, number, number];
 }
 
@@ -468,6 +473,8 @@ interface InternalPlayer {
   scoped: boolean;
   grappleActive: boolean;
   grapplePoint: Vec3 | null;
+  crouching: boolean;
+  sliding: boolean;
   paused: boolean;
   lastMotionAtMs: number;
 }
@@ -480,6 +487,8 @@ const EMPTY_PAUSED_INPUT: InputState = {
   jumpHeld: false,
   jumpJustPressed: false,
   jumpJustReleased: false,
+  crouchHeld: false,
+  crouchJustPressed: false,
 };
 
 interface InternalRoom {
@@ -1236,6 +1245,8 @@ export class MultiplayerRoomStore {
       scoped: boolean;
       grappleActive: boolean;
       grapplePoint: Vec3 | null;
+      crouching?: boolean;
+      sliding?: boolean;
       paused?: boolean;
     },
     nowMs = Date.now()
@@ -1259,6 +1270,8 @@ export class MultiplayerRoomStore {
     const npitch = clamp(payload.pitch, -Math.PI / 2, Math.PI / 2);
     const nscoped = Boolean(payload.scoped);
     const ngrapple = Boolean(payload.grappleActive);
+    const nsliding = Boolean(payload.sliding);
+    const ncrouching = Boolean(payload.crouching) || nsliding;
     const npaused = Boolean(payload.paused);
 
     const changed =
@@ -1269,6 +1282,8 @@ export class MultiplayerRoomStore {
       Math.abs(player.pitch - npitch) > 5e-4 ||
       player.scoped !== nscoped ||
       player.grappleActive !== ngrapple ||
+      player.crouching !== ncrouching ||
+      player.sliding !== nsliding ||
       player.paused !== npaused;
 
     player.pos.x = nx;
@@ -1281,6 +1296,8 @@ export class MultiplayerRoomStore {
     player.pitch = npitch;
     player.scoped = nscoped;
     player.grappleActive = ngrapple;
+    player.crouching = ncrouching;
+    player.sliding = nsliding;
     player.paused = npaused;
     player.lastMotionAtMs = nowMs;
     if (ngrapple && isFiniteVec3(payload.grapplePoint)) {
@@ -1308,7 +1325,9 @@ export class MultiplayerRoomStore {
     if (!room || room.status !== 'playing') return false;
     const player = room.players.get(playerId);
     if (!player || player.role !== 'duelist' || !player.alive) return false;
-    if (player.reloading || player.ammo >= player.maxAmmo) return false;
+    if (player.reloading || player.reloadTimer > 0 || player.ammo >= player.maxAmmo) {
+      return false;
+    }
     player.reloading = true;
     player.reloadTimer = SNIPER_RELOAD_TIME;
     player.scoped = false;
@@ -1336,6 +1355,7 @@ export class MultiplayerRoomStore {
       shooter.role !== 'duelist' ||
       !shooter.alive ||
       shooter.reloading ||
+      shooter.reloadTimer > 0 ||
       shooter.boltTimer > 0 ||
       shooter.ammo <= 0 ||
       !isFiniteVec3(rawOrigin) ||
@@ -1343,7 +1363,7 @@ export class MultiplayerRoomStore {
     ) {
       const fallbackEye: Vec3 = {
         x: shooter.pos.x,
-        y: shooter.pos.y + PLAYER_EYE_HEIGHT,
+        y: shooter.pos.y + getPostureEyeHeight(shooter.crouching, shooter.sliding),
         z: shooter.pos.z,
       };
       return {
@@ -1378,7 +1398,7 @@ export class MultiplayerRoomStore {
 
     const serverEye: Vec3 = {
       x: shooter.pos.x,
-      y: shooter.pos.y + PLAYER_EYE_HEIGHT,
+      y: shooter.pos.y + getPostureEyeHeight(shooter.crouching, shooter.sliding),
       z: shooter.pos.z,
     };
     const offX = rawOrigin.x - serverEye.x;
@@ -1402,13 +1422,25 @@ export class MultiplayerRoomStore {
       shooter.reloadTimer = SNIPER_RELOAD_TIME;
     }
 
-    const candidates: Array<{ id: string; pos: Vec3; alive: boolean }> = [];
+    const candidates: Array<{
+      id: string;
+      pos: Vec3;
+      alive: boolean;
+      crouching: boolean;
+      sliding: boolean;
+    }> = [];
     for (const p of room.players.values()) {
       if (p.id === shooter.id || p.role !== 'duelist' || !p.alive) continue;
       if (room.mode === 'tdm' && p.team && shooter.team && p.team === shooter.team) {
         continue; // No friendly fire in TDM
       }
-      candidates.push({ id: p.id, pos: p.pos, alive: true });
+      candidates.push({
+        id: p.id,
+        pos: p.pos,
+        alive: true,
+        crouching: p.crouching,
+        sliding: p.sliding,
+      });
     }
 
     const hit = resolveTargetRayHit(eyeOrigin, aimDir, candidates, ARENA_BOXES);
@@ -1483,6 +1515,8 @@ export class MultiplayerRoomStore {
       target.scoped = false;
       target.grappleActive = false;
       target.grapplePoint = null;
+      target.crouching = false;
+      target.sliding = false;
 
       const missing = Math.max(0, shooter.maxHp - shooter.hp);
       healed = missing >> 1;
@@ -1728,7 +1762,11 @@ export class MultiplayerRoomStore {
     const players: CompactPlayerMotion[] = [];
     for (const p of room.players.values()) {
       if (p.role !== 'duelist' || !p.alive) continue;
-      const flags = (p.scoped ? 1 : 0) | (p.grappleActive ? 2 : 0);
+      const flags =
+        (p.scoped ? 1 : 0) |
+        (p.grappleActive ? 2 : 0) |
+        (p.crouching ? 4 : 0) |
+        (p.sliding ? 8 : 0);
       const entry: CompactPlayerMotion = {
         id: p.id,
         pos: [round3(p.pos.x), round3(p.pos.y), round3(p.pos.z)],
@@ -1980,6 +2018,8 @@ export class MultiplayerRoomStore {
       scoped: false,
       grappleActive: false,
       grapplePoint: null,
+      crouching: false,
+      sliding: false,
       paused: false,
       lastMotionAtMs: 0,
     };
@@ -2007,6 +2047,8 @@ export class MultiplayerRoomStore {
     player.scoped = false;
     player.grappleActive = false;
     player.grapplePoint = null;
+    player.crouching = false;
+    player.sliding = false;
     player.paused = false;
     player.lastMotionAtMs = 0;
     if (!keepScoreStats) {
@@ -2092,6 +2134,8 @@ export class MultiplayerRoomStore {
         scoped: p.scoped,
         grappleActive: p.grappleActive,
         grapplePoint: p.grapplePoint ? { ...p.grapplePoint } : null,
+        crouching: p.crouching,
+        sliding: p.sliding,
       });
     }
 
