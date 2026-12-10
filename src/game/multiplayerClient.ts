@@ -1,20 +1,41 @@
 import { computePingMs } from './types';
 import type { SniperColorId, Vec3 } from './types';
-import type {
-  ClientWsMessage,
-  MultiplayerKillEvent,
-  MultiplayerRoomSnapshot,
-  PublicRoomSummary,
-  RoomMode,
-  RoomVisibility,
-  ServerWsMessage,
-  SpawnPoint,
-  TeamId,
+import {
+  round3,
+  round4,
+  type ClientWsMessage,
+  type CompactPlayerMotion,
+  type MultiplayerKillEvent,
+  type MultiplayerRoomSnapshot,
+  type PublicRoomSummary,
+  type RoomMode,
+  type RoomVisibility,
+  type ServerWsMessage,
+  type SpawnPoint,
+  type TeamId,
 } from './multiplayerShared';
+
+function getOrCreateTabToken(): string {
+  const key = 'skyhook_tab_token';
+  try {
+    const existing = window.sessionStorage.getItem(key);
+    if (existing && existing.length >= 8) {
+      return existing;
+    }
+    const bytes = new Uint8Array(12);
+    window.crypto.getRandomValues(bytes);
+    const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    window.sessionStorage.setItem(key, token);
+    return token;
+  } catch {
+    return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+  }
+}
 
 export interface MultiplayerClientHandlers {
   onWelcome?: (playerId: string, room: MultiplayerRoomSnapshot) => void;
   onRoomState?: (room: MultiplayerRoomSnapshot) => void;
+  onStateSync?: (timeRemainingSec: number, players: CompactPlayerMotion[]) => void;
   onMatchStarted?: (room: MultiplayerRoomSnapshot) => void;
   onShotResult?: (msg: Extract<ServerWsMessage, { type: 'shot_result' }>) => void;
   onKillEvent?: (event: MultiplayerKillEvent, room: MultiplayerRoomSnapshot) => void;
@@ -25,6 +46,7 @@ export interface MultiplayerClientHandlers {
   ) => void;
   onMatchEnded?: (room: MultiplayerRoomSnapshot) => void;
   onRoomsList?: (rooms: PublicRoomSummary[]) => void;
+  onRoomClosed?: (code: string, reason: 'timeout', message: string) => void;
   onError?: (message: string, code?: string) => void;
   onConnectionChange?: (connected: boolean) => void;
 }
@@ -38,6 +60,9 @@ export class MultiplayerClient {
   private pingMs: number | null = null;
   private pingIntervalId: number | null = null;
   private subscribedToRooms = false;
+  private lastSentMotionSig = '';
+  private lastSentMotionAt = 0;
+  private readonly clientToken = getOrCreateTabToken();
 
   public setHandlers(handlers: MultiplayerClientHandlers): void {
     this.handlers = handlers;
@@ -127,7 +152,33 @@ export class MultiplayerClient {
             this.lastRoom = msg.room;
             this.handlers.onRoomState?.(msg.room);
             break;
+          case 'state_sync':
+            if (this.lastRoom) {
+              this.lastRoom.timeRemainingSec = msg.t;
+              for (let i = 0; i < msg.players.length; i++) {
+                const mp = msg.players[i];
+                const summary = this.lastRoom.players.find((p) => p.id === mp.id);
+                if (!summary) continue;
+                summary.pos.x = mp.pos[0];
+                summary.pos.y = mp.pos[1];
+                summary.pos.z = mp.pos[2];
+                summary.vel.x = mp.vel[0];
+                summary.vel.y = mp.vel[1];
+                summary.vel.z = mp.vel[2];
+                summary.yaw = mp.yaw;
+                summary.pitch = mp.pitch;
+                summary.scoped = (mp.flags & 1) !== 0;
+                summary.grappleActive = (mp.flags & 2) !== 0;
+                summary.grapplePoint = mp.grapplePoint
+                  ? { x: mp.grapplePoint[0], y: mp.grapplePoint[1], z: mp.grapplePoint[2] }
+                  : null;
+              }
+            }
+            this.handlers.onStateSync?.(msg.t, msg.players);
+            break;
           case 'match_started':
+            this.lastSentMotionSig = '';
+            this.lastSentMotionAt = 0;
             this.lastRoom = msg.room;
             this.handlers.onMatchStarted?.(msg.room);
             break;
@@ -148,6 +199,10 @@ export class MultiplayerClient {
             break;
           case 'rooms_list':
             this.handlers.onRoomsList?.(msg.rooms);
+            break;
+          case 'room_closed':
+            this.lastRoom = null;
+            this.handlers.onRoomClosed?.(msg.code, msg.reason, msg.message);
             break;
           case 'pong':
             this.pingMs = computePingMs(
@@ -198,7 +253,13 @@ export class MultiplayerClient {
   ): Promise<void> {
     this.subscribedToRooms = false;
     await this.ensureConnected();
-    this.send({ type: 'create_room', name, sniperColorId, visibility });
+    this.send({
+      type: 'create_room',
+      name,
+      sniperColorId,
+      visibility,
+      clientToken: this.clientToken,
+    });
   }
 
   public async joinRoom(
@@ -208,7 +269,13 @@ export class MultiplayerClient {
   ): Promise<void> {
     this.subscribedToRooms = false;
     await this.ensureConnected();
-    this.send({ type: 'join_room', code, name, sniperColorId });
+    this.send({
+      type: 'join_room',
+      code,
+      name,
+      sniperColorId,
+      clientToken: this.clientToken,
+    });
   }
 
   public async subscribeRooms(): Promise<void> {
@@ -264,15 +331,43 @@ export class MultiplayerClient {
     grappleActive: boolean;
     grapplePoint: Vec3 | null;
   }): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.ws.bufferedAmount > 32768) return;
+
+    const px = round3(state.pos.x);
+    const py = round3(state.pos.y);
+    const pz = round3(state.pos.z);
+    const vx = round3(state.vel.x);
+    const vy = round3(state.vel.y);
+    const vz = round3(state.vel.z);
+    const yaw = round4(state.yaw);
+    const pitch = round4(state.pitch);
+    const gp =
+      state.grappleActive && state.grapplePoint
+        ? {
+            x: round3(state.grapplePoint.x),
+            y: round3(state.grapplePoint.y),
+            z: round3(state.grapplePoint.z),
+          }
+        : null;
+
+    const sig = `${px},${py},${pz},${vx},${vy},${vz},${yaw},${pitch},${state.scoped ? 1 : 0},${state.grappleActive ? 1 : 0}`;
+    const now = performance.now();
+    if (sig === this.lastSentMotionSig && now - this.lastSentMotionAt < 400) {
+      return;
+    }
+    this.lastSentMotionSig = sig;
+    this.lastSentMotionAt = now;
+
     this.send({
       type: 'player_state',
-      pos: state.pos,
-      vel: state.vel,
-      yaw: state.yaw,
-      pitch: state.pitch,
+      pos: { x: px, y: py, z: pz },
+      vel: { x: vx, y: vy, z: vz },
+      yaw,
+      pitch,
       scoped: state.scoped,
       grappleActive: state.grappleActive,
-      grapplePoint: state.grapplePoint,
+      grapplePoint: gp,
     });
   }
 
@@ -293,7 +388,18 @@ export class MultiplayerClient {
     this.subscribedToRooms = false;
     this.stopPingLoop();
     if (this.ws) {
-      this.ws.close();
+      if (this.lastRoom && this.ws.readyState === WebSocket.OPEN) {
+        try {
+          this.ws.send(JSON.stringify({ type: 'leave_room' } satisfies ClientWsMessage));
+        } catch {
+          // Ignore send errors during unload
+        }
+      }
+      try {
+        this.ws.close(1000, 'client_disconnect');
+      } catch {
+        // Ignore close errors
+      }
       this.ws = null;
     }
     this.connectPromise = null;

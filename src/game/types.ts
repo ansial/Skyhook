@@ -225,6 +225,21 @@ export type MapColorId =
   | 'green'
   | 'orange';
 
+export const DEFAULT_MAP_COLOR_ID: MapColorId = 'black';
+
+export interface LeaderboardEntry {
+  id: string;
+  name: string;
+  team: 'blue' | 'red' | null;
+  kills: number;
+  deaths: number;
+  headshots: number;
+  airshots: number;
+  streak: number;
+  alive: boolean;
+  isLocal: boolean;
+}
+
 export interface MapColorScheme {
   id: MapColorId;
   name: string;
@@ -420,7 +435,8 @@ export const MAP_COLOR_SCHEMES: MapColorScheme[] = [
 export function getMapColorScheme(id: MapColorId): MapColorScheme {
   return (
     MAP_COLOR_SCHEMES.find((scheme) => scheme.id === id) ??
-    MAP_COLOR_SCHEMES[0]
+    MAP_COLOR_SCHEMES.find((scheme) => scheme.id === DEFAULT_MAP_COLOR_ID) ??
+    MAP_COLOR_SCHEMES[1]
   );
 }
 
@@ -505,6 +521,8 @@ export interface HudSnapshot {
   duelWinReason: 'kills' | 'timer' | 'forfeit' | null;
   duelIsWinner: boolean | null;
   spectatorTargetName: string;
+  leaderboard: LeaderboardEntry[];
+  scoreboardOpen: boolean;
   fps: number;
   pingMs: number | null;
 }

@@ -20,6 +20,7 @@ export const DUEL_KILL_LIMIT = 15;
 export const TDM_KILL_LIMIT = 25;
 export const FFA_KILL_LIMIT = 15;
 export const DUEL_DURATION_SEC = 300;
+export const LOBBY_IDLE_TIMEOUT_SEC = 180;
 export const DUEL_RESPAWN_DELAY_SEC = 2.5;
 export const DUEL_ROUND_REDEPLOY_DELAY_SEC = 0.85;
 export const DUEL_RESPAWN_SHIELD_SEC = RESPAWN_SHIELD_DURATION;
@@ -226,6 +227,7 @@ export interface MultiplayerRoomSnapshot {
   killLimit: number;
   durationSec: number;
   timeRemainingSec: number;
+  lobbyTimeRemainingSec: number;
   blueScore: number;
   redScore: number;
   roundRedeploying: boolean;
@@ -243,8 +245,15 @@ export type ClientWsMessage =
       name: string;
       sniperColorId?: SniperColorId;
       visibility?: RoomVisibility;
+      clientToken?: string;
     }
-  | { type: 'join_room'; code: string; name: string; sniperColorId?: SniperColorId }
+  | {
+      type: 'join_room';
+      code: string;
+      name: string;
+      sniperColorId?: SniperColorId;
+      clientToken?: string;
+    }
   | { type: 'set_mode'; mode: RoomMode }
   | { type: 'set_visibility'; visibility: RoomVisibility }
   | { type: 'subscribe_rooms' }
@@ -275,9 +284,28 @@ export type ClientWsMessage =
   | { type: 'reload_start' }
   | { type: 'ping'; clientTime: number };
 
+export interface CompactPlayerMotion {
+  id: string;
+  pos: [number, number, number];
+  vel: [number, number, number];
+  yaw: number;
+  pitch: number;
+  flags: number; // bit 0 = scoped, bit 1 = grappleActive
+  grapplePoint?: [number, number, number];
+}
+
+export function round3(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
+export function round4(v: number): number {
+  return Math.round(v * 10000) / 10000;
+}
+
 export type ServerWsMessage =
   | { type: 'welcome'; playerId: string; room: MultiplayerRoomSnapshot }
   | { type: 'room_state'; room: MultiplayerRoomSnapshot }
+  | { type: 'state_sync'; t: number; players: CompactPlayerMotion[] }
   | { type: 'match_started'; room: MultiplayerRoomSnapshot }
   | {
       type: 'shot_result';
@@ -309,6 +337,7 @@ export type ServerWsMessage =
     }
   | { type: 'match_ended'; room: MultiplayerRoomSnapshot }
   | { type: 'rooms_list'; rooms: PublicRoomSummary[] }
+  | { type: 'room_closed'; code: string; reason: 'timeout'; message: string }
   | { type: 'pong'; clientTime: number }
   | { type: 'error'; message: string; code?: string };
 
@@ -349,6 +378,12 @@ export function sanitizeRoomMode(raw: unknown): RoomMode | null {
 
 export function sanitizeRoomVisibility(raw: unknown): RoomVisibility {
   return raw === 'private' ? 'private' : 'public';
+}
+
+export function sanitizeClientToken(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  return cleaned.length >= 8 ? cleaned : null;
 }
 
 export function buildInviteUrl(origin: string, rawCode: string): string {
@@ -438,6 +473,7 @@ interface InternalRoom {
   visibility: RoomVisibility;
   hostId: string;
   timeRemainingSec: number;
+  lobbyTimeRemainingSec: number;
   blueScore: number;
   redScore: number;
   roundResetTimer: number;
@@ -449,6 +485,8 @@ interface InternalRoom {
   spectatorQueueIds: string[];
   players: Map<string, InternalPlayer>;
   killFeedSeq: number;
+  motionDirty: boolean;
+  fullSyncDirty: boolean;
 }
 
 export interface RoomActionError {
@@ -497,6 +535,21 @@ export interface TickRoomUpdates {
   respawned: Array<{ playerId: string; spawn: SpawnPoint }>;
   matchEnded: boolean;
   room: MultiplayerRoomSnapshot;
+}
+
+export interface AuthoritativeTickUpdate {
+  roomCode: string;
+  respawned: Array<{ playerId: string; spawn: SpawnPoint }>;
+  matchEnded: boolean;
+  room: MultiplayerRoomSnapshot | null;
+  stateSync: { t: number; players: CompactPlayerMotion[] } | null;
+}
+
+export interface ClosedLobbyNotice {
+  roomCode: string;
+  memberIds: string[];
+  reason: 'timeout';
+  message: string;
 }
 
 export class MultiplayerRoomStore {
@@ -556,6 +609,7 @@ export class MultiplayerRoomStore {
       visibility: sanitizeRoomVisibility(rawVisibility),
       hostId: playerId,
       timeRemainingSec: DUEL_DURATION_SEC,
+      lobbyTimeRemainingSec: LOBBY_IDLE_TIMEOUT_SEC,
       blueScore: 0,
       redScore: 0,
       roundResetTimer: 0,
@@ -567,6 +621,8 @@ export class MultiplayerRoomStore {
       spectatorQueueIds: [],
       players: new Map([[playerId, player]]),
       killFeedSeq: 0,
+      motionDirty: false,
+      fullSyncDirty: false,
     };
 
     this.rooms.set(code, room);
@@ -1142,6 +1198,7 @@ export class MultiplayerRoomStore {
 
     room.status = 'lobby';
     room.timeRemainingSec = ROOM_MODE_INFO[room.mode].durationSec;
+    room.lobbyTimeRemainingSec = LOBBY_IDLE_TIMEOUT_SEC;
     room.blueScore = 0;
     room.redScore = 0;
     room.roundResetTimer = 0;
@@ -1175,28 +1232,53 @@ export class MultiplayerRoomStore {
     if (!Number.isFinite(payload.yaw) || !Number.isFinite(payload.pitch)) return;
 
     const bound = ARENA_HALF_SIZE - 0.5;
-    player.pos = {
-      x: clamp(payload.pos.x, -bound, bound),
-      y: clamp(payload.pos.y, 0, 65),
-      z: clamp(payload.pos.z, -bound, bound),
-    };
-    player.vel = {
-      x: clamp(payload.vel.x, -60, 60),
-      y: clamp(payload.vel.y, -60, 60),
-      z: clamp(payload.vel.z, -60, 60),
-    };
+    const nx = clamp(payload.pos.x, -bound, bound);
+    const ny = clamp(payload.pos.y, 0, 65);
+    const nz = clamp(payload.pos.z, -bound, bound);
+    const nvx = clamp(payload.vel.x, -60, 60);
+    const nvy = clamp(payload.vel.y, -60, 60);
+    const nvz = clamp(payload.vel.z, -60, 60);
+    const npitch = clamp(payload.pitch, -Math.PI / 2, Math.PI / 2);
+    const nscoped = Boolean(payload.scoped);
+    const ngrapple = Boolean(payload.grappleActive);
+
+    const changed =
+      Math.abs(player.pos.x - nx) > 1e-3 ||
+      Math.abs(player.pos.y - ny) > 1e-3 ||
+      Math.abs(player.pos.z - nz) > 1e-3 ||
+      Math.abs(player.yaw - payload.yaw) > 5e-4 ||
+      Math.abs(player.pitch - npitch) > 5e-4 ||
+      player.scoped !== nscoped ||
+      player.grappleActive !== ngrapple;
+
+    player.pos.x = nx;
+    player.pos.y = ny;
+    player.pos.z = nz;
+    player.vel.x = nvx;
+    player.vel.y = nvy;
+    player.vel.z = nvz;
     player.yaw = payload.yaw;
-    player.pitch = clamp(payload.pitch, -Math.PI / 2, Math.PI / 2);
-    player.scoped = Boolean(payload.scoped);
-    player.grappleActive = Boolean(payload.grappleActive);
-    player.grapplePoint =
-      payload.grappleActive && isFiniteVec3(payload.grapplePoint)
-        ? {
-            x: clamp(payload.grapplePoint.x, -ARENA_HALF_SIZE, ARENA_HALF_SIZE),
-            y: clamp(payload.grapplePoint.y, 0, 65),
-            z: clamp(payload.grapplePoint.z, -ARENA_HALF_SIZE, ARENA_HALF_SIZE),
-          }
-        : null;
+    player.pitch = npitch;
+    player.scoped = nscoped;
+    player.grappleActive = ngrapple;
+    if (ngrapple && isFiniteVec3(payload.grapplePoint)) {
+      const gx = clamp(payload.grapplePoint.x, -ARENA_HALF_SIZE, ARENA_HALF_SIZE);
+      const gy = clamp(payload.grapplePoint.y, 0, 65);
+      const gz = clamp(payload.grapplePoint.z, -ARENA_HALF_SIZE, ARENA_HALF_SIZE);
+      if (!player.grapplePoint) {
+        player.grapplePoint = { x: gx, y: gy, z: gz };
+      } else {
+        player.grapplePoint.x = gx;
+        player.grapplePoint.y = gy;
+        player.grapplePoint.z = gz;
+      }
+    } else {
+      player.grapplePoint = null;
+    }
+
+    if (changed) {
+      room.motionDirty = true;
+    }
   }
 
   public handleReloadStart(playerId: string): boolean {
@@ -1208,6 +1290,8 @@ export class MultiplayerRoomStore {
     player.reloading = true;
     player.reloadTimer = SNIPER_RELOAD_TIME;
     player.scoped = false;
+    room.fullSyncDirty = true;
+    room.motionDirty = true;
     return true;
   }
 
@@ -1454,86 +1538,145 @@ export class MultiplayerRoomStore {
     };
   }
 
+  private stepPlayingRoom(
+    room: InternalRoom,
+    dt: number
+  ): {
+    respawned: Array<{ playerId: string; spawn: SpawnPoint }>;
+    matchEnded: boolean;
+    needsFullSnapshot: boolean;
+  } {
+    const respawned: Array<{ playerId: string; spawn: SpawnPoint }> = [];
+    const prevCeilSec = Math.ceil(room.timeRemainingSec);
+    let stateChanged = false;
+
+    room.timeRemainingSec = Math.max(0, room.timeRemainingSec - dt);
+
+    if (room.mode === '1v1' && room.roundResetTimer > 0) {
+      room.roundResetTimer -= dt;
+      if (room.roundResetTimer <= 0) {
+        room.roundResetTimer = 0;
+        const pick = pickRandomOppositeSpawnPair(room.lastSpawnPairIndex, this.rng);
+        room.lastSpawnPairIndex = pick.pairIndex;
+
+        const d0 = room.duelistIds[0] ? room.players.get(room.duelistIds[0]) : undefined;
+        const d1 = room.duelistIds[1] ? room.players.get(room.duelistIds[1]) : undefined;
+        if (d0) {
+          this.resetPlayerForMatch(d0, pick.spawns[0], true);
+          respawned.push({ playerId: d0.id, spawn: pick.spawns[0] });
+        }
+        if (d1) {
+          this.resetPlayerForMatch(d1, pick.spawns[1], true);
+          respawned.push({ playerId: d1.id, spawn: pick.spawns[1] });
+        }
+        stateChanged = true;
+      }
+    } else {
+      for (const p of room.players.values()) {
+        if (p.role !== 'duelist') continue;
+
+        if (p.boltTimer > 0) {
+          p.boltTimer = Math.max(0, p.boltTimer - dt);
+        }
+        if (p.reloading) {
+          p.reloadTimer -= dt;
+          if (p.reloadTimer <= 0) {
+            p.reloading = false;
+            p.reloadTimer = 0;
+            p.ammo = p.maxAmmo;
+            stateChanged = true;
+          }
+        }
+        if (p.respawnShieldTimer > 0) {
+          p.respawnShieldTimer = Math.max(0, p.respawnShieldTimer - dt);
+          if (p.respawnShieldTimer === 0) {
+            stateChanged = true;
+          }
+        }
+
+        if (!p.alive) {
+          const prevTenth = Math.round(p.respawnTimer * 10);
+          p.respawnTimer -= dt;
+          if (Math.round(p.respawnTimer * 10) !== prevTenth) {
+            stateChanged = true;
+          }
+          if (p.respawnTimer <= 0) {
+            const spawn = this.pickRespawnPoint(room, p);
+            this.resetPlayerForMatch(p, spawn, true);
+            respawned.push({ playerId: p.id, spawn });
+            stateChanged = true;
+          }
+        }
+      }
+    }
+
+    let matchEnded = false;
+    if (room.timeRemainingSec <= 0) {
+      room.status = 'ended';
+      room.roundResetTimer = 0;
+      room.winReason = 'timer';
+      if (room.mode === 'tdm') {
+        if (room.blueScore > room.redScore) room.winnerTeam = 'blue';
+        else if (room.redScore > room.blueScore) room.winnerTeam = 'red';
+        else room.winnerTeam = null;
+      } else {
+        const sorted = Array.from(room.players.values())
+          .filter((p) => p.role === 'duelist')
+          .sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+        if (sorted.length >= 2 && sorted[0].kills === sorted[1].kills) {
+          room.winnerId = null; // Tie
+        } else {
+          room.winnerId = sorted[0]?.id ?? null;
+        }
+      }
+      matchEnded = true;
+      stateChanged = true;
+    }
+
+    const nextCeilSec = Math.ceil(room.timeRemainingSec);
+    const needsFullSnapshot =
+      respawned.length > 0 ||
+      matchEnded ||
+      stateChanged ||
+      room.fullSyncDirty ||
+      nextCeilSec !== prevCeilSec;
+
+    return { respawned, matchEnded, needsFullSnapshot };
+  }
+
+  private buildMotionSync(room: InternalRoom): { t: number; players: CompactPlayerMotion[] } {
+    const players: CompactPlayerMotion[] = [];
+    for (const p of room.players.values()) {
+      if (p.role !== 'duelist' || !p.alive) continue;
+      const flags = (p.scoped ? 1 : 0) | (p.grappleActive ? 2 : 0);
+      const entry: CompactPlayerMotion = {
+        id: p.id,
+        pos: [round3(p.pos.x), round3(p.pos.y), round3(p.pos.z)],
+        vel: [round3(p.vel.x), round3(p.vel.y), round3(p.vel.z)],
+        yaw: round4(p.yaw),
+        pitch: round4(p.pitch),
+        flags,
+      };
+      if (p.grappleActive && p.grapplePoint) {
+        entry.grapplePoint = [
+          round3(p.grapplePoint.x),
+          round3(p.grapplePoint.y),
+          round3(p.grapplePoint.z),
+        ];
+      }
+      players.push(entry);
+    }
+    return { t: Math.ceil(room.timeRemainingSec), players };
+  }
+
   public tick(dt: number): TickRoomUpdates[] {
     const updates: TickRoomUpdates[] = [];
 
     for (const room of this.rooms.values()) {
       if (room.status !== 'playing') continue;
-
-      const respawned: Array<{ playerId: string; spawn: SpawnPoint }> = [];
-
-      room.timeRemainingSec = Math.max(0, room.timeRemainingSec - dt);
-
-      if (room.mode === '1v1' && room.roundResetTimer > 0) {
-        room.roundResetTimer -= dt;
-        if (room.roundResetTimer <= 0) {
-          room.roundResetTimer = 0;
-          const pick = pickRandomOppositeSpawnPair(room.lastSpawnPairIndex, this.rng);
-          room.lastSpawnPairIndex = pick.pairIndex;
-
-          const d0 = room.duelistIds[0] ? room.players.get(room.duelistIds[0]) : undefined;
-          const d1 = room.duelistIds[1] ? room.players.get(room.duelistIds[1]) : undefined;
-          if (d0) {
-            this.resetPlayerForMatch(d0, pick.spawns[0], true);
-            respawned.push({ playerId: d0.id, spawn: pick.spawns[0] });
-          }
-          if (d1) {
-            this.resetPlayerForMatch(d1, pick.spawns[1], true);
-            respawned.push({ playerId: d1.id, spawn: pick.spawns[1] });
-          }
-        }
-      } else {
-        for (const p of room.players.values()) {
-          if (p.role !== 'duelist') continue;
-
-          if (p.boltTimer > 0) {
-            p.boltTimer = Math.max(0, p.boltTimer - dt);
-          }
-          if (p.reloading) {
-            p.reloadTimer -= dt;
-            if (p.reloadTimer <= 0) {
-              p.reloading = false;
-              p.reloadTimer = 0;
-              p.ammo = p.maxAmmo;
-            }
-          }
-          if (p.respawnShieldTimer > 0) {
-            p.respawnShieldTimer = Math.max(0, p.respawnShieldTimer - dt);
-          }
-
-          if (!p.alive) {
-            p.respawnTimer -= dt;
-            if (p.respawnTimer <= 0) {
-              const spawn = this.pickRespawnPoint(room, p);
-              this.resetPlayerForMatch(p, spawn, true);
-              respawned.push({ playerId: p.id, spawn });
-            }
-          }
-        }
-      }
-
-      let matchEnded = false;
-      if (room.timeRemainingSec <= 0) {
-        room.status = 'ended';
-        room.roundResetTimer = 0;
-        room.winReason = 'timer';
-        if (room.mode === 'tdm') {
-          if (room.blueScore > room.redScore) room.winnerTeam = 'blue';
-          else if (room.redScore > room.blueScore) room.winnerTeam = 'red';
-          else room.winnerTeam = null;
-        } else {
-          const sorted = Array.from(room.players.values())
-            .filter((p) => p.role === 'duelist')
-            .sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
-          if (sorted.length >= 2 && sorted[0].kills === sorted[1].kills) {
-            room.winnerId = null; // Tie
-          } else {
-            room.winnerId = sorted[0]?.id ?? null;
-          }
-        }
-        matchEnded = true;
-      }
-
+      const { respawned, matchEnded } = this.stepPlayingRoom(room, dt);
+      room.fullSyncDirty = false;
+      room.motionDirty = false;
       updates.push({
         roomCode: room.code,
         respawned,
@@ -1543,6 +1686,60 @@ export class MultiplayerRoomStore {
     }
 
     return updates;
+  }
+
+  public tickAuthoritative(dt: number): AuthoritativeTickUpdate[] {
+    const updates: AuthoritativeTickUpdate[] = [];
+
+    for (const room of this.rooms.values()) {
+      if (room.status !== 'playing') continue;
+      const { respawned, matchEnded, needsFullSnapshot } = this.stepPlayingRoom(room, dt);
+
+      if (needsFullSnapshot) {
+        room.fullSyncDirty = false;
+        room.motionDirty = false;
+        updates.push({
+          roomCode: room.code,
+          respawned,
+          matchEnded,
+          room: this.toSnapshot(room),
+          stateSync: null,
+        });
+      } else if (room.motionDirty) {
+        room.motionDirty = false;
+        updates.push({
+          roomCode: room.code,
+          respawned,
+          matchEnded,
+          room: null,
+          stateSync: this.buildMotionSync(room),
+        });
+      }
+    }
+
+    return updates;
+  }
+
+  public tickIdleLobbies(dt: number): ClosedLobbyNotice[] {
+    const closed: ClosedLobbyNotice[] = [];
+    for (const room of Array.from(this.rooms.values())) {
+      if (room.status !== 'lobby') continue;
+      room.lobbyTimeRemainingSec = Math.max(0, room.lobbyTimeRemainingSec - dt);
+      if (room.lobbyTimeRemainingSec <= 0) {
+        const memberIds = Array.from(room.players.keys());
+        for (const id of memberIds) {
+          this.playerToRoom.delete(id);
+        }
+        this.rooms.delete(room.code);
+        closed.push({
+          roomCode: room.code,
+          memberIds,
+          reason: 'timeout',
+          message: 'Lobby closed because the match did not start within 3 minutes.',
+        });
+      }
+    }
+    return closed;
   }
 
   private getRoomByPlayer(playerId: string): InternalRoom | null {
@@ -1826,6 +2023,7 @@ export class MultiplayerRoomStore {
       killLimit: modeInfo.killLimit,
       durationSec: modeInfo.durationSec,
       timeRemainingSec: Math.ceil(room.timeRemainingSec),
+      lobbyTimeRemainingSec: Math.ceil(room.lobbyTimeRemainingSec),
       blueScore: room.blueScore,
       redScore: room.redScore,
       roundRedeploying: room.mode === '1v1' && room.roundResetTimer > 0,

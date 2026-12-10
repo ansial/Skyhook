@@ -18,7 +18,7 @@ import {
   PublicRoomSummary,
   RoomVisibility,
 } from './game/multiplayerShared';
-import { HudSnapshot } from './game/types';
+import { DEFAULT_MAP_COLOR_ID, HudSnapshot } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
@@ -62,7 +62,7 @@ const INITIAL_HUD: HudSnapshot = {
   inspecting: false,
   killFeed: [],
   sniperColorId: 'cobalt-sky',
-  mapColorId: 'white',
+  mapColorId: DEFAULT_MAP_COLOR_ID,
   matchMode: 'singleplayer',
   multiplayerMode: '1v1',
   multiplayerRole: null,
@@ -81,6 +81,8 @@ const INITIAL_HUD: HudSnapshot = {
   duelWinReason: null,
   duelIsWinner: null,
   spectatorTargetName: '',
+  leaderboard: [],
+  scoreboardOpen: false,
   fps: 60,
   pingMs: null,
 };
@@ -174,6 +176,9 @@ export default function App() {
             engine.applyMultiplayerRoomState(room);
           }
         },
+        onStateSync: (timeRemainingSec, players) => {
+          engine.applyMultiplayerStateSync(timeRemainingSec, players);
+        },
         onMatchStarted: (room) => {
           setMpRoom(room);
           setMpModalOpen(false);
@@ -201,6 +206,16 @@ export default function App() {
           setPublicRooms(rooms);
           setRoomsLoading(false);
         },
+        onRoomClosed: (_code, _reason, message) => {
+          setMpRoom(null);
+          setMpLocalPlayerId(null);
+          setMpConnecting(false);
+          setMpError(message);
+          if (hudRef.current.matchMode === 'multiplayer') {
+            engine.exitMultiplayerToTitle();
+            setMpModalOpen(true);
+          }
+        },
         onError: (message, code) => {
           setMpConnecting(false);
           setMpError(message);
@@ -215,7 +230,15 @@ export default function App() {
         },
       });
 
+      const handlePageUnload = () => {
+        client.disconnect();
+      };
+      window.addEventListener('pagehide', handlePageUnload);
+      window.addEventListener('beforeunload', handlePageUnload);
+
       return () => {
+        window.removeEventListener('pagehide', handlePageUnload);
+        window.removeEventListener('beforeunload', handlePageUnload);
         client.disconnect();
         mpClientRef.current = null;
         engine.dispose();

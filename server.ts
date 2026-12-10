@@ -7,6 +7,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { RawData } from 'ws';
 import {
   MultiplayerRoomStore,
+  sanitizeClientToken,
   sanitizeSniperColorId,
 } from './src/game/multiplayerShared.ts';
 import type {
@@ -25,11 +26,16 @@ interface ClientConnection {
   isAlive: boolean;
   rateWindowStart: number;
   rateCount: number;
+  clientToken: string | null;
+  cleanedUp: boolean;
 }
 
 const store = new MultiplayerRoomStore();
 const clients = new Map<string, ClientConnection>();
+const tokenToClientId = new Map<string, string>();
 const roomBrowserSubscribers = new Set<string>();
+
+const MAX_WS_BACKPRESSURE_BYTES = 65536;
 
 function sendToClient(client: ClientConnection, message: ServerWsMessage): void {
   if (client.ws.readyState === WebSocket.OPEN) {
@@ -45,26 +51,86 @@ function broadcastPublicRooms(): void {
   } satisfies ServerWsMessage);
   for (const id of roomBrowserSubscribers) {
     const c = clients.get(id);
-    if (c && c.ws.readyState === WebSocket.OPEN) {
+    if (
+      c &&
+      c.ws.readyState === WebSocket.OPEN &&
+      c.ws.bufferedAmount <= MAX_WS_BACKPRESSURE_BYTES
+    ) {
       c.ws.send(serialized);
     }
   }
 }
 
-function broadcastToRoom(roomCode: string, message: ServerWsMessage): void {
+function broadcastToRoom(
+  roomCode: string,
+  message: ServerWsMessage,
+  dropIfBackpressured = false
+): void {
   const memberIds = store.getRoomMemberIds(roomCode);
   if (memberIds.length === 0) return;
   const serialized = JSON.stringify(message);
   for (const id of memberIds) {
     const c = clients.get(id);
-    if (c && c.ws.readyState === WebSocket.OPEN) {
-      c.ws.send(serialized);
+    if (!c || c.ws.readyState !== WebSocket.OPEN) continue;
+    if (dropIfBackpressured && c.ws.bufferedAmount > MAX_WS_BACKPRESSURE_BYTES) {
+      continue;
     }
+    c.ws.send(serialized);
   }
 }
 
 function sendRoomSnapshot(room: MultiplayerRoomSnapshot): void {
   broadcastToRoom(room.code, { type: 'room_state', room });
+}
+
+function cleanupClientConnection(client: ClientConnection): void {
+  if (client.cleanedUp) return;
+  client.cleanedUp = true;
+  clients.delete(client.id);
+  roomBrowserSubscribers.delete(client.id);
+  if (client.clientToken && tokenToClientId.get(client.clientToken) === client.id) {
+    tokenToClientId.delete(client.clientToken);
+  }
+  const res = store.leaveRoom(client.id);
+  if (res) {
+    if (!res.roomDeleted && res.room) {
+      sendRoomSnapshot(res.room);
+      if (res.respawnedPlayer) {
+        broadcastToRoom(res.roomCode, {
+          type: 'player_respawned',
+          playerId: res.respawnedPlayer.playerId,
+          spawn: res.respawnedPlayer.spawn,
+          room: res.room,
+        });
+      }
+      if (res.matchEnded) {
+        broadcastToRoom(res.roomCode, {
+          type: 'match_ended',
+          room: res.room,
+        });
+      }
+    }
+    broadcastPublicRooms();
+  }
+}
+
+function bindAndEvictClientToken(client: ClientConnection, rawToken: unknown): void {
+  const token = sanitizeClientToken(rawToken);
+  if (!token) return;
+  const previousClientId = tokenToClientId.get(token);
+  if (previousClientId && previousClientId !== client.id) {
+    const staleClient = clients.get(previousClientId);
+    if (staleClient) {
+      cleanupClientConnection(staleClient);
+      try {
+        staleClient.ws.terminate();
+      } catch {
+        // Ignore termination error
+      }
+    }
+  }
+  client.clientToken = token;
+  tokenToClientId.set(token, client.id);
 }
 
 function handleWsMessage(client: ClientConnection, raw: RawData): void {
@@ -95,6 +161,7 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
 
   switch (msg.type) {
     case 'create_room': {
+      bindAndEvictClientToken(client, msg.clientToken);
       const res = store.createRoom(
         client.id,
         msg.name,
@@ -108,6 +175,7 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
     }
 
     case 'join_room': {
+      bindAndEvictClientToken(client, msg.clientToken);
       const res = store.joinRoom(msg.code, client.id, msg.name, msg.sniperColorId);
       if (!res.ok) {
         sendToClient(client, {
@@ -386,6 +454,7 @@ async function startServer(): Promise<void> {
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: 4096,
+    perMessageDeflate: false,
   });
 
   server.on('upgrade', (req, socket, head) => {
@@ -394,6 +463,7 @@ async function startServer(): Promise<void> {
       socket.destroy();
       return;
     }
+    (socket as { setNoDelay?: (noDelay: boolean) => void }).setNoDelay?.(true);
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit('connection', ws, req);
     });
@@ -407,6 +477,8 @@ async function startServer(): Promise<void> {
       isAlive: true,
       rateWindowStart: Date.now(),
       rateCount: 0,
+      clientToken: null,
+      cleanedUp: false,
     };
     clients.set(id, client);
 
@@ -419,29 +491,7 @@ async function startServer(): Promise<void> {
     });
 
     const cleanup = () => {
-      clients.delete(id);
-      roomBrowserSubscribers.delete(id);
-      const res = store.leaveRoom(id);
-      if (res) {
-        if (!res.roomDeleted && res.room) {
-          sendRoomSnapshot(res.room);
-          if (res.respawnedPlayer) {
-            broadcastToRoom(res.roomCode, {
-              type: 'player_respawned',
-              playerId: res.respawnedPlayer.playerId,
-              spawn: res.respawnedPlayer.spawn,
-              room: res.room,
-            });
-          }
-          if (res.matchEnded) {
-            broadcastToRoom(res.roomCode, {
-              type: 'match_ended',
-              room: res.room,
-            });
-          }
-        }
-        broadcastPublicRooms();
-      }
+      cleanupClientConnection(client);
     };
 
     ws.on('close', cleanup);
@@ -455,32 +505,59 @@ async function startServer(): Promise<void> {
     const dt = Math.min(0.1, Math.max(0.001, (now - lastTickMs) / 1000));
     lastTickMs = now;
 
-    const updates = store.tick(dt);
+    const updates = store.tickAuthoritative(dt);
     let anyMatchEnded = false;
     for (const u of updates) {
-      for (const r of u.respawned) {
-        broadcastToRoom(u.roomCode, {
-          type: 'player_respawned',
-          playerId: r.playerId,
-          spawn: r.spawn,
-          room: u.room,
-        });
-      }
-      sendRoomSnapshot(u.room);
-      if (u.matchEnded) {
-        anyMatchEnded = true;
-        broadcastToRoom(u.roomCode, {
-          type: 'match_ended',
-          room: u.room,
-        });
+      if (u.room) {
+        for (const r of u.respawned) {
+          broadcastToRoom(u.roomCode, {
+            type: 'player_respawned',
+            playerId: r.playerId,
+            spawn: r.spawn,
+            room: u.room,
+          });
+        }
+        sendRoomSnapshot(u.room);
+        if (u.matchEnded) {
+          anyMatchEnded = true;
+          broadcastToRoom(u.roomCode, {
+            type: 'match_ended',
+            room: u.room,
+          });
+        }
+      } else if (u.stateSync) {
+        broadcastToRoom(
+          u.roomCode,
+          {
+            type: 'state_sync',
+            t: u.stateSync.t,
+            players: u.stateSync.players,
+          },
+          true
+        );
       }
     }
-    if (anyMatchEnded) {
+
+    const closedLobbies = store.tickIdleLobbies(dt);
+    for (const closed of closedLobbies) {
+      const payload: ServerWsMessage = {
+        type: 'room_closed',
+        code: closed.roomCode,
+        reason: closed.reason,
+        message: closed.message,
+      };
+      for (const memberId of closed.memberIds) {
+        const c = clients.get(memberId);
+        if (c) sendToClient(c, payload);
+      }
+    }
+
+    if (anyMatchEnded || closedLobbies.length > 0) {
       broadcastPublicRooms();
     }
   }, 50);
 
-  // Heartbeat every 15s to drop dead sockets
+  // Heartbeat every 5s to drop dead/reloaded sockets quickly
   const heartbeatTimer = setInterval(() => {
     for (const client of clients.values()) {
       if (!client.isAlive) {
@@ -490,7 +567,7 @@ async function startServer(): Promise<void> {
       client.isAlive = false;
       client.ws.ping();
     }
-  }, 15000);
+  }, 5000);
 
   server.on('close', () => {
     clearInterval(tickTimer);

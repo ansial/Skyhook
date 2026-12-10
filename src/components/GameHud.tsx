@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { Pause, RotateCcw, Trophy, Volume2, VolumeX } from 'lucide-react';
 import { formatControlCode } from '../game/controls';
 import { useLanguage } from '../game/LanguageContext';
 import { HudSnapshot } from '../game/types';
+import { LeaderboardTable } from './LeaderboardTable';
 
 interface GameHudProps {
   hud: HudSnapshot;
@@ -26,7 +27,19 @@ export const GameHud: React.FC<GameHudProps> = ({
 }) => {
   const { t } = useLanguage();
   const [ghostHp, setGhostHp] = useState(hud.hp);
+  const [leaderboardPinned, setLeaderboardPinned] = useState(false);
   const ghostTimerRef = useRef<number | null>(null);
+
+  const isMultiplayer = hud.matchMode === 'multiplayer';
+  const isLeaderboardMode =
+    isMultiplayer && (hud.multiplayerMode === 'tdm' || hud.multiplayerMode === 'ffa');
+  const isSpectator = isMultiplayer && hud.multiplayerRole === 'spectator';
+
+  useEffect(() => {
+    if (!isLeaderboardMode) {
+      setLeaderboardPinned(false);
+    }
+  }, [isLeaderboardMode]);
 
   useEffect(() => {
     if (hud.hp < ghostHp) {
@@ -45,8 +58,6 @@ export const GameHud: React.FC<GameHudProps> = ({
   const hpPct = Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100));
   const ghostPct = Math.max(0, Math.min(100, (ghostHp / hud.maxHp) * 100));
   const crosshairGap = Math.min(22, 6 + hud.speed * 0.45);
-  const isMultiplayer = hud.matchMode === 'multiplayer';
-  const isSpectator = isMultiplayer && hud.multiplayerRole === 'spectator';
 
   return (
     <div
@@ -379,6 +390,17 @@ export const GameHud: React.FC<GameHudProps> = ({
             </span>
           </div>
         </div>
+
+        {/* Live Compact TDM / FFA Leaderboard */}
+        {isLeaderboardMode && hud.leaderboard.length > 0 && (
+          <LeaderboardTable
+            mode={hud.multiplayerMode}
+            entries={hud.leaderboard}
+            blueTeamKills={hud.blueTeamKills}
+            redTeamKills={hud.redTeamKills}
+            compact
+          />
+        )}
       </div>
 
       {/* === CENTER-TOP CALLOUT (Headshot / Grapple Snipe / Damage) === */}
@@ -406,6 +428,27 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* === TOP-RIGHT UTILITY BUTTONS === */}
       <div className="fixed top-3 right-3 sm:top-5 sm:right-6 flex items-center gap-1.5 sm:gap-2 pointer-events-auto">
+        {isLeaderboardMode && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-leaderboard-toggle"
+            aria-label={t('leaderboard_title')}
+            aria-pressed={leaderboardPinned}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setLeaderboardPinned((prev) => !prev);
+            }}
+            className={`w-10 h-10 flex items-center justify-center rounded-md border transition-colors cursor-pointer ${
+              leaderboardPinned || hud.scoreboardOpen
+                ? 'bg-amber-500 border-amber-300 text-slate-950'
+                : 'bg-slate-950/75 hover:bg-slate-900 border-slate-700/80 text-amber-300'
+            }`}
+          >
+            <Trophy className="w-4 h-4" />
+          </button>
+        )}
+
         <button
           type="button"
           tabIndex={-1}
@@ -448,6 +491,36 @@ export const GameHud: React.FC<GameHudProps> = ({
           <Pause className="w-4 h-4" />
         </button>
       </div>
+
+      {/* === FULL TAB / PINNED LEADERBOARD OVERLAY === */}
+      {isLeaderboardMode &&
+        (hud.scoreboardOpen || leaderboardPinned) &&
+        hud.leaderboard.length > 0 && (
+          <div
+            data-testid="mp-full-leaderboard"
+            className="fixed inset-0 z-20 flex items-center justify-center bg-slate-950/45 p-4 pointer-events-none"
+          >
+            <div className="w-full max-w-2xl bg-slate-900/95 border border-slate-700 rounded-lg p-5 shadow-2xl">
+              <div className="flex items-center justify-between gap-3 mb-3">
+                <div className="flex items-center gap-2">
+                  <Trophy className="w-4 h-4 text-amber-400" />
+                  <h3 className="font-display text-2xl font-extrabold tracking-wide uppercase text-white">
+                    {t('leaderboard_title')}
+                  </h3>
+                </div>
+                <span className="font-mono-hud text-xs text-slate-400 uppercase tracking-wider">
+                  {hud.multiplayerMode === 'tdm' ? 'TDM' : 'FFA'} · {hud.duelRoomCode}
+                </span>
+              </div>
+              <LeaderboardTable
+                mode={hud.multiplayerMode}
+                entries={hud.leaderboard}
+                blueTeamKills={hud.blueTeamKills}
+                redTeamKills={hud.redTeamKills}
+              />
+            </div>
+          </div>
+        )}
 
       {/* === TOP-RIGHT KILL FEED === */}
       {hud.killFeed.length > 0 && (

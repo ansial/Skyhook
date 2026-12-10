@@ -35,6 +35,7 @@ import {
   BotEntity,
   computeFpsValue,
   computePingMs,
+  DEFAULT_MAP_COLOR_ID,
   getMapColorScheme,
   InputState,
   MAP_COLOR_SCHEMES,
@@ -61,11 +62,13 @@ import {
   extractInviteRoomCode,
   FFA_KILL_LIMIT,
   FFA_SPAWNS,
+  LOBBY_IDLE_TIMEOUT_SEC,
   MAX_ROOM_PLAYERS,
   MultiplayerRoomStore,
   OPPOSITE_SPAWN_PAIRS,
   ROOM_CODE_LENGTH,
   ROOM_MODE_INFO,
+  sanitizeClientToken,
   TDM_BLUE_SPAWNS,
   TDM_KILL_LIMIT,
   TDM_RED_SPAWNS,
@@ -917,5 +920,110 @@ test('public room browser, host visibility toggle, and invite link helpers work 
   assert.equal(list[1].playerCount, 1);
 });
 
+test('default map color is black and fallback resolves to black', () => {
+  assert.equal(DEFAULT_MAP_COLOR_ID, 'black');
+  assert.equal(getMapColorScheme(DEFAULT_MAP_COLOR_ID).id, 'black');
+  assert.equal(getMapColorScheme(undefined as unknown as 'black').id, 'black');
+  assert.equal(getMapColorScheme('nonexistent' as unknown as 'black').id, 'black');
+});
 
+test('idle multiplayer lobby auto-closes after 3 minutes while active matches stay open', () => {
+  assert.equal(LOBBY_IDLE_TIMEOUT_SEC, 180);
+  const store = new MultiplayerRoomStore();
+  const { room: idleRoom } = store.createRoom('h1', 'HostIdle', 'cobalt-sky', 'public');
+  store.joinRoom(idleRoom.code, 'g1', 'GuestIdle');
+  assert.equal(idleRoom.lobbyTimeRemainingSec, 180);
 
+  const { room: activeRoom } = store.createRoom('h2', 'HostPlay', 'cobalt-sky', 'public');
+  store.joinRoom(activeRoom.code, 'g2', 'GuestPlay');
+  store.setReady('h2', true);
+  store.setReady('g2', true);
+  store.startMatch('h2');
+
+  // Tick 179s: neither room closes
+  const early = store.tickIdleLobbies(179);
+  assert.equal(early.length, 0);
+  assert.ok(store.getRoomSnapshot(idleRoom.code));
+  assert.equal(Math.round(store.getRoomSnapshot(idleRoom.code)!.lobbyTimeRemainingSec), 1);
+
+  // Tick 2s more: idleRoom closes and notifies both members; playing room stays alive
+  const closed = store.tickIdleLobbies(2);
+  assert.equal(closed.length, 1);
+  assert.equal(closed[0].roomCode, idleRoom.code);
+  assert.deepEqual(closed[0].memberIds.sort(), ['g1', 'h1']);
+  assert.equal(store.getRoomSnapshot(idleRoom.code), null);
+  assert.equal(store.getRoomCodeForPlayer('h1'), null);
+  assert.equal(store.getRoomCodeForPlayer('g1'), null);
+
+  // Active match room was not closed
+  assert.ok(store.getRoomSnapshot(activeRoom.code));
+  assert.equal(store.listPublicRooms().some((r) => r.code === idleRoom.code), false);
+
+  // Rematch resets lobby timeout back to 180s
+  store.leaveRoom('g2');
+  const rematchRes = store.rematch('h2');
+  assert.equal(rematchRes.ok, true);
+  if (rematchRes.ok) {
+    assert.equal(rematchRes.room.lobbyTimeRemainingSec, LOBBY_IDLE_TIMEOUT_SEC);
+  }
+});
+
+test('airborne player with cleared inputs falls to the ground under gravity rather than floating', () => {
+  const player = createInitialPlayer({ ...PLAYER_SPAWN, y: 12 });
+  player.grounded = false;
+  const input = emptyInput();
+
+  for (let i = 0; i < 180; i++) {
+    stepPlayerPhysics(player, input, ARENA_BOXES, ARENA_RAMPS, GRAPPLE_POINTS, 1 / 60);
+  }
+
+  assert.equal(player.grounded, true);
+  assert.ok(player.pos.y <= PLAYER_SPAWN.y + 0.01);
+});
+
+test('tickAuthoritative emits compact delta stateSync on movement and full snapshots only on events or second boundaries', () => {
+  const store = new MultiplayerRoomStore();
+  const c = store.createRoom('p1', 'Host');
+  store.joinRoom(c.room.code, 'p2', 'Guest');
+  store.setReady('p1', true);
+  store.setReady('p2', true);
+  store.startMatch('p1');
+
+  // Tick 0.05s from whole second (300 -> 299.95, ceil stays 300) with no movement -> 0 updates
+  const idleUpdates = store.tickAuthoritative(0.05);
+  assert.equal(idleUpdates.length, 0);
+
+  // Move p1 slightly without crossing second boundary -> compact stateSync only
+  store.updatePlayerState('p1', {
+    pos: { x: 2.34567, y: 1.5, z: -4.12345 },
+    vel: { x: 3.1, y: 0, z: -2.2 },
+    yaw: 0.45678,
+    pitch: -0.12345,
+    scoped: true,
+    grappleActive: false,
+    grapplePoint: null,
+  });
+
+  const motionUpdates = store.tickAuthoritative(0.05);
+  assert.equal(motionUpdates.length, 1);
+  assert.equal(motionUpdates[0].room, null);
+  assert.ok(motionUpdates[0].stateSync !== null);
+  const p1Sync = motionUpdates[0].stateSync!.players.find((p) => p.id === 'p1');
+  assert.ok(p1Sync);
+  assert.deepEqual(p1Sync!.pos, [2.346, 1.5, -4.123]);
+  assert.equal(p1Sync!.flags, 1); // scoped bit
+
+  // Crossing integer second boundary (299.9 -> 298.9) -> emits full snapshot
+  const secUpdates = store.tickAuthoritative(1.0);
+  assert.equal(secUpdates.length, 1);
+  assert.ok(secUpdates[0].room !== null);
+  assert.equal(secUpdates[0].stateSync, null);
+});
+
+test('sanitizeClientToken accepts valid tab tokens and rejects short or non-string values', () => {
+  assert.equal(sanitizeClientToken('tab_abc12345-xyz'), 'tab_abc12345-xyz');
+  assert.equal(sanitizeClientToken('short'), null);
+  assert.equal(sanitizeClientToken('bad!@#token123'), 'badtoken123');
+  assert.equal(sanitizeClientToken(null), null);
+  assert.equal(sanitizeClientToken(12345678), null);
+});

@@ -15,6 +15,8 @@ import {
   ArenaBox,
   ArenaRamp,
   BotArchetype,
+  DEFAULT_MAP_COLOR_ID,
+  getMapColorScheme,
   MAP_COLOR_SCHEMES,
   MapColorScheme,
   SniperColorScheme,
@@ -83,6 +85,83 @@ export interface RemotePlayerRig {
 }
 
 const MODULAR_TILE_SIZE = 3.0;
+
+function freezeStaticMesh<T extends THREE.Object3D>(obj: T): T {
+  obj.updateMatrix();
+  obj.matrixAutoUpdate = false;
+  return obj;
+}
+
+interface SharedRemoteGeometries {
+  thigh: THREE.BoxGeometry;
+  knee: THREE.BoxGeometry;
+  shin: THREE.BoxGeometry;
+  boot: THREE.BoxGeometry;
+  pelvis: THREE.BoxGeometry;
+  beltTrim: THREE.BoxGeometry;
+  chest: THREE.BoxGeometry;
+  chestPlate: THREE.BoxGeometry;
+  pauldron: THREE.BoxGeometry;
+  backpack: THREE.BoxGeometry;
+  pod: THREE.CylinderGeometry;
+  helmet: THREE.BoxGeometry;
+  brow: THREE.BoxGeometry;
+  visor: THREE.BoxGeometry;
+  rightArm: THREE.BoxGeometry;
+  leftArm: THREE.BoxGeometry;
+  rifleReceiver: THREE.BoxGeometry;
+  rifleStock: THREE.BoxGeometry;
+  rifleBarrel: THREE.CylinderGeometry;
+  rifleMuzzle: THREE.BoxGeometry;
+  rifleScope: THREE.CylinderGeometry;
+  scopeGlint: THREE.SphereGeometry;
+  marker: THREE.OctahedronGeometry;
+  shieldAura: THREE.SphereGeometry;
+  shadowDisc: THREE.CircleGeometry;
+  bodyHitbox: THREE.CylinderGeometry;
+  headHitbox: THREE.SphereGeometry;
+  grappleLine: THREE.CylinderGeometry;
+  grappleTip: THREE.ConeGeometry;
+}
+
+let cachedRemoteGeos: SharedRemoteGeometries | null = null;
+
+function getSharedRemoteGeos(): SharedRemoteGeometries {
+  if (!cachedRemoteGeos) {
+    cachedRemoteGeos = {
+      thigh: new THREE.BoxGeometry(0.22, 0.4, 0.24),
+      knee: new THREE.BoxGeometry(0.18, 0.14, 0.14),
+      shin: new THREE.BoxGeometry(0.21, 0.36, 0.25),
+      boot: new THREE.BoxGeometry(0.23, 0.14, 0.34),
+      pelvis: new THREE.BoxGeometry(0.56, 0.18, 0.32),
+      beltTrim: new THREE.BoxGeometry(0.6, 0.06, 0.35),
+      chest: new THREE.BoxGeometry(0.66, 0.56, 0.38),
+      chestPlate: new THREE.BoxGeometry(0.54, 0.34, 0.08),
+      pauldron: new THREE.BoxGeometry(0.24, 0.2, 0.34),
+      backpack: new THREE.BoxGeometry(0.42, 0.42, 0.22),
+      pod: new THREE.CylinderGeometry(0.08, 0.11, 0.32, 8),
+      helmet: new THREE.BoxGeometry(0.36, 0.36, 0.38),
+      brow: new THREE.BoxGeometry(0.38, 0.09, 0.42),
+      visor: new THREE.BoxGeometry(0.32, 0.13, 0.09),
+      rightArm: new THREE.BoxGeometry(0.15, 0.34, 0.16),
+      leftArm: new THREE.BoxGeometry(0.14, 0.38, 0.15),
+      rifleReceiver: new THREE.BoxGeometry(0.08, 0.1, 0.46),
+      rifleStock: new THREE.BoxGeometry(0.065, 0.11, 0.24),
+      rifleBarrel: new THREE.CylinderGeometry(0.018, 0.022, 0.56, 8),
+      rifleMuzzle: new THREE.BoxGeometry(0.05, 0.05, 0.09),
+      rifleScope: new THREE.CylinderGeometry(0.026, 0.028, 0.28, 8),
+      scopeGlint: new THREE.SphereGeometry(0.12, 10, 10),
+      marker: new THREE.OctahedronGeometry(0.16, 0),
+      shieldAura: new THREE.SphereGeometry(1.18, 16, 12),
+      shadowDisc: new THREE.CircleGeometry(0.68, 16),
+      bodyHitbox: new THREE.CylinderGeometry(BOT_BODY_RADIUS, BOT_BODY_RADIUS, BOT_BODY_HEIGHT, 14, 2),
+      headHitbox: new THREE.SphereGeometry(BOT_HEAD_RADIUS, 12, 10),
+      grappleLine: new THREE.CylinderGeometry(0.032, 0.032, 1, 6),
+      grappleTip: new THREE.ConeGeometry(0.22, 0.52, 6),
+    };
+  }
+  return cachedRemoteGeos;
+}
 
 const STYLE_COLORS: Record<ZoneStyle, { main: number; trim: number; roughness: number; metalness: number }> = {
   floor: { main: 0xedf1f6, trim: 0x94a3b8, roughness: 0.78, metalness: 0.05 },
@@ -173,7 +252,7 @@ function scaleBoxUVs(geometry: THREE.BoxGeometry, w: number, h: number, d: numbe
 export function buildArenaEnvironment(
   scene: THREE.Scene,
   isSoftwareGl: boolean,
-  initialMapScheme: MapColorScheme = MAP_COLOR_SCHEMES[0]
+  initialMapScheme: MapColorScheme = getMapColorScheme(DEFAULT_MAP_COLOR_ID)
 ): ArenaVisualRefs {
   const { canvas: gridCanvas, texture: modularGridTex } =
     createModularGridTexture(initialMapScheme);
@@ -243,7 +322,7 @@ export function buildArenaEnvironment(
   outerGround.rotation.x = -Math.PI / 2;
   outerGround.position.y = -2.05;
   outerGround.receiveShadow = !isSoftwareGl;
-  scene.add(outerGround);
+  scene.add(freezeStaticMesh(outerGround));
 
   // Shaded architectural pad directly beneath the Central 4-Pillar Canopy
   const canopyPadMat = new THREE.MeshStandardMaterial({
@@ -257,7 +336,7 @@ export function buildArenaEnvironment(
   const canopyPad = new THREE.Mesh(canopyPadGeo, canopyPadMat);
   canopyPad.position.set(0, 0.02, 0);
   canopyPad.receiveShadow = !isSoftwareGl;
-  scene.add(canopyPad);
+  scene.add(freezeStaticMesh(canopyPad));
 
   // Subtle architectural zone inlays for South & North approaches
   const southInlayMat = new THREE.MeshStandardMaterial({
@@ -271,7 +350,7 @@ export function buildArenaEnvironment(
   const southZoneInlay = new THREE.Mesh(southInlayGeo, southInlayMat);
   southZoneInlay.position.set(0, 0.02, 49);
   southZoneInlay.receiveShadow = !isSoftwareGl;
-  scene.add(southZoneInlay);
+  scene.add(freezeStaticMesh(southZoneInlay));
 
   const northInlayMat = new THREE.MeshStandardMaterial({
     color: initialMapScheme.northInlay,
@@ -284,7 +363,7 @@ export function buildArenaEnvironment(
   const northZoneInlay = new THREE.Mesh(northInlayGeo, northInlayMat);
   northZoneInlay.position.set(0, 0.02, -49);
   northZoneInlay.receiveShadow = !isSoftwareGl;
-  scene.add(northZoneInlay);
+  scene.add(freezeStaticMesh(northZoneInlay));
 
   // Build every ArenaBox with modular world-scaled grid UVs + clean architectural trim caps
   for (const box of ARENA_BOXES) {
@@ -324,7 +403,7 @@ export function buildArenaEnvironment(
       new THREE.TorusGeometry(gp.radius * 0.72, 0.22, 8, 20),
       bracketMat
     );
-    gpGroup.add(housing);
+    gpGroup.add(freezeStaticMesh(housing));
 
     // Part 2: Glowing cyan grapple lock ring
     const glowRing = new THREE.Mesh(
@@ -339,7 +418,7 @@ export function buildArenaEnvironment(
       new THREE.OctahedronGeometry(gp.radius * 0.24, 0),
       beaconMat
     );
-    gpGroup.add(core);
+    gpGroup.add(freezeStaticMesh(core));
 
     // Grounded structural mast ONLY for rings directly above towers/bastions
     if (gp.id.includes('tower') || gp.id.includes('bastion')) {
@@ -348,10 +427,10 @@ export function buildArenaEnvironment(
         bracketMat
       );
       mast.position.y = -3.3;
-      gpGroup.add(mast);
+      gpGroup.add(freezeStaticMesh(mast));
     }
 
-    scene.add(gpGroup);
+    scene.add(freezeStaticMesh(gpGroup));
   }
 
   // Surrounding distant architectural skyline monoliths & terraced horizon cliffs (never an empty void)
@@ -488,7 +567,7 @@ function buildArchitecturalBox(
   mainMesh.position.set(cx, cy, cz);
   mainMesh.castShadow = !isSoftwareGl && box.id !== 'floor-main';
   mainMesh.receiveShadow = !isSoftwareGl;
-  scene.add(mainMesh);
+  scene.add(freezeStaticMesh(mainMesh));
 
   if (box.trimmed) {
     // Upper architectural accent rim collar (contrasting lower roughness & higher metalness)
@@ -503,7 +582,7 @@ function buildArchitecturalBox(
     );
     rimMesh.position.set(cx, box.maxY - rimH * 0.5 - 0.02, cz);
     rimMesh.receiveShadow = !isSoftwareGl;
-    scene.add(rimMesh);
+    scene.add(freezeStaticMesh(rimMesh));
 
     // Grounded base plinth when resting on floor
     if (box.minY === 0 && h > 2.5) {
@@ -513,7 +592,7 @@ function buildArchitecturalBox(
       );
       plinth.position.set(cx, 0.18, cz);
       plinth.receiveShadow = !isSoftwareGl;
-      scene.add(plinth);
+      scene.add(freezeStaticMesh(plinth));
     }
   }
 }
@@ -606,7 +685,7 @@ function buildArchitecturalRamp(
   }
   mesh.castShadow = !isSoftwareGl;
   mesh.receiveShadow = !isSoftwareGl;
-  scene.add(mesh);
+  scene.add(freezeStaticMesh(mesh));
 
   // Trim rail stripe along slope top
   const length = Math.hypot(run, rise);
@@ -633,7 +712,7 @@ function buildArchitecturalRamp(
       if (ramp.highSide === 'west') rail.rotation.y = Math.PI;
     }
     rail.rotation.z = angle;
-    scene.add(rail);
+    scene.add(freezeStaticMesh(rail));
   }
 }
 
@@ -676,7 +755,7 @@ function buildSurroundingSkyline(
     monolithInst.setMatrixAt(i, dummy.matrix);
   }
   monolithInst.computeBoundingSphere();
-  scene.add(monolithInst);
+  scene.add(freezeStaticMesh(monolithInst));
 
   // Outer terraced plateau ring
   const plateauInst = new THREE.InstancedMesh(
@@ -695,7 +774,7 @@ function buildSurroundingSkyline(
     plateauInst.setMatrixAt(i, dummy.matrix);
   }
   plateauInst.computeBoundingSphere();
-  scene.add(plateauInst);
+  scene.add(freezeStaticMesh(plateauInst));
 
   return { skylineMonolithMat, skylineRidgeMat };
 }
@@ -1174,6 +1253,8 @@ export function createRemotePlayerRig(
     side: THREE.BackSide,
   });
 
+  const geos = getSharedRemoteGeos();
+
   const addOutlinedPart = (
     parent: THREE.Object3D,
     geo: THREE.BufferGeometry,
@@ -1185,12 +1266,13 @@ export function createRemotePlayerRig(
     ry = 0,
     rz = 0,
     outlineScale = 1.09,
-    trackAs: 'body' | 'accent' | 'none' = 'body'
+    trackAs: 'body' | 'accent' | 'none' = 'body',
+    castShadow = false
   ): THREE.Mesh => {
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y, z);
     mesh.rotation.set(rx, ry, rz);
-    mesh.castShadow = !isSoftwareGl;
+    mesh.castShadow = !isSoftwareGl && castShadow;
     parent.add(mesh);
     if (trackAs === 'body') bodyParts.push(mesh);
     else if (trackAs === 'accent') accentParts.push(mesh);
@@ -1210,7 +1292,7 @@ export function createRemotePlayerRig(
     // Thigh armor
     addOutlinedPart(
       legGroup,
-      new THREE.BoxGeometry(0.22, 0.4, 0.24),
+      geos.thigh,
       underSuitMat,
       0,
       -0.2,
@@ -1219,12 +1301,13 @@ export function createRemotePlayerRig(
       0,
       0,
       1.1,
-      'body'
+      'body',
+      false
     );
     // Angled knee guard
     addOutlinedPart(
       legGroup,
-      new THREE.BoxGeometry(0.18, 0.14, 0.14),
+      geos.knee,
       trimMat,
       0,
       -0.4,
@@ -1233,12 +1316,13 @@ export function createRemotePlayerRig(
       0,
       0,
       1.12,
-      'accent'
+      'accent',
+      false
     );
     // Shin greave
     addOutlinedPart(
       legGroup,
-      new THREE.BoxGeometry(0.21, 0.36, 0.25),
+      geos.shin,
       armorMat,
       0,
       -0.58,
@@ -1247,12 +1331,13 @@ export function createRemotePlayerRig(
       0,
       0,
       1.1,
-      'body'
+      'body',
+      false
     );
     // Armored boot
     addOutlinedPart(
       legGroup,
-      new THREE.BoxGeometry(0.23, 0.14, 0.34),
+      geos.boot,
       armorMat,
       0,
       -0.77,
@@ -1261,7 +1346,8 @@ export function createRemotePlayerRig(
       0,
       0,
       1.09,
-      'body'
+      'body',
+      false
     );
     group.add(legGroup);
   };
@@ -1271,7 +1357,7 @@ export function createRemotePlayerRig(
   // Pelvis & tactical utility belt
   addOutlinedPart(
     group,
-    new THREE.BoxGeometry(0.56, 0.18, 0.32),
+    geos.pelvis,
     armorMat,
     0,
     0.88,
@@ -1280,12 +1366,10 @@ export function createRemotePlayerRig(
     0,
     0,
     1.09,
-    'body'
+    'body',
+    false
   );
-  const beltTrim = new THREE.Mesh(
-    new THREE.BoxGeometry(0.6, 0.06, 0.35),
-    trimMat
-  );
+  const beltTrim = new THREE.Mesh(geos.beltTrim, trimMat);
   beltTrim.position.set(0, 0.94, 0);
   group.add(beltTrim);
   accentParts.push(beltTrim);
@@ -1294,10 +1378,10 @@ export function createRemotePlayerRig(
   upperBody.position.y = 1.02;
   group.add(upperBody);
 
-  // Tapered Chest Rig & Sternum Core
+  // Tapered Chest Rig & Sternum Core (primary shadow caster for silhouette)
   addOutlinedPart(
     upperBody,
-    new THREE.BoxGeometry(0.66, 0.56, 0.38),
+    geos.chest,
     armorMat,
     0,
     0.22,
@@ -1306,12 +1390,10 @@ export function createRemotePlayerRig(
     0,
     0,
     1.08,
-    'body'
+    'body',
+    true
   );
-  const chestPlate = new THREE.Mesh(
-    new THREE.BoxGeometry(0.54, 0.34, 0.08),
-    trimMat
-  );
+  const chestPlate = new THREE.Mesh(geos.chestPlate, trimMat);
   chestPlate.position.set(0, 0.26, -0.2);
   upperBody.add(chestPlate);
   accentParts.push(chestPlate);
@@ -1320,7 +1402,7 @@ export function createRemotePlayerRig(
   for (const side of [-1, 1] as const) {
     addOutlinedPart(
       upperBody,
-      new THREE.BoxGeometry(0.24, 0.2, 0.34),
+      geos.pauldron,
       trimMat,
       side * 0.44,
       0.38,
@@ -1329,14 +1411,15 @@ export function createRemotePlayerRig(
       0,
       side * -0.22,
       1.1,
-      'accent'
+      'accent',
+      false
     );
   }
 
   // Skyhook Grapple Thruster Backpack (central spool + twin booster pods)
   addOutlinedPart(
     upperBody,
-    new THREE.BoxGeometry(0.42, 0.42, 0.22),
+    geos.backpack,
     armorMat,
     0,
     0.26,
@@ -1345,13 +1428,11 @@ export function createRemotePlayerRig(
     0,
     0,
     1.09,
-    'body'
+    'body',
+    false
   );
   for (const side of [-1, 1] as const) {
-    const pod = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.08, 0.11, 0.32, 8),
-      trimMat
-    );
+    const pod = new THREE.Mesh(geos.pod, trimMat);
     pod.position.set(side * 0.16, 0.22, 0.36);
     pod.rotation.x = 0.16;
     upperBody.add(pod);
@@ -1361,7 +1442,7 @@ export function createRemotePlayerRig(
   // 3. Tactical Helmet + Armored Brow Crest + Glowing Visor
   addOutlinedPart(
     upperBody,
-    new THREE.BoxGeometry(0.36, 0.36, 0.38),
+    geos.helmet,
     armorMat,
     0,
     0.69,
@@ -1370,20 +1451,15 @@ export function createRemotePlayerRig(
     0,
     0,
     1.1,
-    'body'
+    'body',
+    true
   );
-  const browCrest = new THREE.Mesh(
-    new THREE.BoxGeometry(0.38, 0.09, 0.42),
-    trimMat
-  );
+  const browCrest = new THREE.Mesh(geos.brow, trimMat);
   browCrest.position.set(0, 0.84, -0.02);
   upperBody.add(browCrest);
   accentParts.push(browCrest);
 
-  const visorMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(0.32, 0.13, 0.09),
-    visorMat
-  );
+  const visorMesh = new THREE.Mesh(geos.visor, visorMat);
   visorMesh.position.set(0, 0.69, -0.19);
   upperBody.add(visorMesh);
 
@@ -1391,7 +1467,7 @@ export function createRemotePlayerRig(
   // Right trigger arm
   addOutlinedPart(
     upperBody,
-    new THREE.BoxGeometry(0.15, 0.34, 0.16),
+    geos.rightArm,
     underSuitMat,
     0.42,
     0.16,
@@ -1400,12 +1476,13 @@ export function createRemotePlayerRig(
     0,
     0,
     1.1,
-    'body'
+    'body',
+    false
   );
   // Left support forearm reaching forward under handguard
   addOutlinedPart(
     upperBody,
-    new THREE.BoxGeometry(0.14, 0.38, 0.15),
+    geos.leftArm,
     underSuitMat,
     -0.28,
     0.13,
@@ -1414,45 +1491,31 @@ export function createRemotePlayerRig(
     -0.55,
     0,
     1.1,
-    'body'
+    'body',
+    false
   );
 
   // 4. Multi-Part World-Space Sniper Rifle oriented along -Z
   const rifleGroup = new THREE.Group();
   rifleGroup.position.set(0.28, 0.15, -0.34);
 
-  const rifleReceiver = new THREE.Mesh(
-    new THREE.BoxGeometry(0.08, 0.1, 0.46),
-    rifleBodyMat
-  );
+  const rifleReceiver = new THREE.Mesh(geos.rifleReceiver, rifleBodyMat);
   rifleGroup.add(rifleReceiver);
 
-  const rifleStock = new THREE.Mesh(
-    new THREE.BoxGeometry(0.065, 0.11, 0.24),
-    underSuitMat
-  );
+  const rifleStock = new THREE.Mesh(geos.rifleStock, underSuitMat);
   rifleStock.position.set(0, -0.015, 0.32);
   rifleGroup.add(rifleStock);
 
-  const rifleBarrel = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.018, 0.022, 0.56, 8),
-    rifleAccentMat
-  );
+  const rifleBarrel = new THREE.Mesh(geos.rifleBarrel, rifleAccentMat);
   rifleBarrel.rotation.x = Math.PI / 2;
   rifleBarrel.position.set(0, 0.02, -0.46);
   rifleGroup.add(rifleBarrel);
 
-  const rifleMuzzle = new THREE.Mesh(
-    new THREE.BoxGeometry(0.05, 0.05, 0.09),
-    rifleAccentMat
-  );
+  const rifleMuzzle = new THREE.Mesh(geos.rifleMuzzle, rifleAccentMat);
   rifleMuzzle.position.set(0, 0.02, -0.76);
   rifleGroup.add(rifleMuzzle);
 
-  const rifleScope = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.026, 0.028, 0.28, 8),
-    rifleBodyMat
-  );
+  const rifleScope = new THREE.Mesh(geos.rifleScope, rifleBodyMat);
   rifleScope.rotation.x = Math.PI / 2;
   rifleScope.position.set(0, 0.085, -0.04);
   rifleGroup.add(rifleScope);
@@ -1461,7 +1524,7 @@ export function createRemotePlayerRig(
 
   // Bright sniper optic glint when opponent is scoped in
   const scopeGlint = new THREE.Mesh(
-    new THREE.SphereGeometry(0.12, 10, 10),
+    geos.scopeGlint,
     new THREE.MeshBasicMaterial({
       color: 0xfef08a,
       transparent: true,
@@ -1474,7 +1537,7 @@ export function createRemotePlayerRig(
 
   // High-visibility overhead enemy/ally diamond beacon
   const markerMesh = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.16, 0),
+    geos.marker,
     new THREE.MeshBasicMaterial({
       color: trimHex,
       transparent: true,
@@ -1486,7 +1549,7 @@ export function createRemotePlayerRig(
 
   // 0.5s Respawn protection cyan energy shield shell
   const shieldAura = new THREE.Mesh(
-    new THREE.SphereGeometry(1.18, 16, 12),
+    geos.shieldAura,
     new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       wireframe: true,
@@ -1501,7 +1564,7 @@ export function createRemotePlayerRig(
 
   // Contact shadow disc
   const shadowDisc = new THREE.Mesh(
-    new THREE.CircleGeometry(0.68, 16),
+    geos.shadowDisc,
     new THREE.MeshBasicMaterial({
       color: 0x090d16,
       transparent: true,
@@ -1516,7 +1579,7 @@ export function createRemotePlayerRig(
   // 1-to-1 Combat Hitbox Wireframes
   const hitboxGroup = new THREE.Group();
   const bodyHitboxMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(BOT_BODY_RADIUS, BOT_BODY_RADIUS, BOT_BODY_HEIGHT, 14, 2),
+    geos.bodyHitbox,
     new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       wireframe: true,
@@ -1529,7 +1592,7 @@ export function createRemotePlayerRig(
   hitboxGroup.add(bodyHitboxMesh);
 
   const headHitboxMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(BOT_HEAD_RADIUS, 12, 10),
+    geos.headHitbox,
     new THREE.MeshBasicMaterial({
       color: 0xfbbf24,
       wireframe: true,
@@ -1545,7 +1608,7 @@ export function createRemotePlayerRig(
   group.add(hitboxGroup);
 
   const grappleLine = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.032, 0.032, 1, 6),
+    geos.grappleLine,
     new THREE.MeshStandardMaterial({
       color: trimHex,
       emissive: trimHex,
@@ -1557,7 +1620,7 @@ export function createRemotePlayerRig(
   grappleLine.visible = false;
 
   const grappleTip = new THREE.Mesh(
-    new THREE.ConeGeometry(0.22, 0.52, 6),
+    geos.grappleTip,
     new THREE.MeshStandardMaterial({
       color: 0xfbbf24,
       emissive: 0xf59e0b,

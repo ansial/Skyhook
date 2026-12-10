@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   Check,
   ChevronDown,
+  Clock,
   Copy,
   Crown,
   Gamepad2,
@@ -16,10 +17,12 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useLanguage } from '../game/LanguageContext';
 import {
   buildInviteUrl,
   DUEL_DURATION_SEC,
   DUEL_KILL_LIMIT,
+  LOBBY_IDLE_TIMEOUT_SEC,
   MAX_ROOM_PLAYERS,
   MultiplayerRoomSnapshot,
   normalizeRoomCode,
@@ -31,6 +34,14 @@ import {
   TeamId,
 } from '../game/multiplayerShared';
 import { getSniperColorScheme, HudSnapshot } from '../game/types';
+import { LeaderboardTable } from './LeaderboardTable';
+
+function formatCountdown(seconds: number): string {
+  const safe = Math.max(0, Math.ceil(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 interface MultiplayerLobbyModalProps {
   room: MultiplayerRoomSnapshot | null;
@@ -83,11 +94,24 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   onLeaveRoom,
   onCloseModal,
 }) => {
+  const { t } = useLanguage();
   const [joinCode, setJoinCode] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [gamemodesOpen, setGamemodesOpen] = useState(false);
   const [browserModeFilter, setBrowserModeFilter] = useState<RoomMode | 'all'>('all');
+  const [lobbyCountdownSec, setLobbyCountdownSec] = useState<number>(
+    room?.lobbyTimeRemainingSec ?? LOBBY_IDLE_TIMEOUT_SEC
+  );
+
+  useEffect(() => {
+    if (!room || room.status !== 'lobby') return;
+    setLobbyCountdownSec(room.lobbyTimeRemainingSec ?? LOBBY_IDLE_TIMEOUT_SEC);
+    const interval = window.setInterval(() => {
+      setLobbyCountdownSec((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [room?.code, room?.status, room?.lobbyTimeRemainingSec]);
 
   useEffect(() => {
     document.body.dataset.modalOpen = 'true';
@@ -710,9 +734,20 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                   First to {room.killLimit} · {Math.floor(room.durationSec / 60)}:00
                 </span>
               </div>
-              <span className="font-mono-hud text-[11px] text-slate-400">
-                No Bots · Aim Assist Disabled
-              </span>
+              <div className="flex items-center gap-3">
+                <span
+                  data-testid="mp-lobby-countdown"
+                  className={`inline-flex items-center gap-1.5 font-mono-hud text-[11px] font-bold ${
+                    lobbyCountdownSec <= 30 ? 'text-rose-400' : 'text-amber-300'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  {t('mp_lobby_expires', { time: formatCountdown(lobbyCountdownSec) })}
+                </span>
+                <span className="hidden sm:inline font-mono-hud text-[11px] text-slate-400">
+                  No Bots · Aim Assist Disabled
+                </span>
+              </div>
             </div>
 
             {/* === MODE-SPECIFIC PLAYER ROSTER === */}
@@ -978,9 +1013,13 @@ export const MultiplayerResultsModal: React.FC<MultiplayerResultsModalProps> = (
   onRematch,
   onLeaveRoom,
 }) => {
+  const { t } = useLanguage();
   const isHost = Boolean(room && localPlayerId && room.hostId === localPlayerId);
   const accuracy =
     hud.shotsFired > 0 ? Math.round((hud.shotsHit / hud.shotsFired) * 100) : 0;
+  const showLeaderboard =
+    (hud.multiplayerMode === 'tdm' || hud.multiplayerMode === 'ffa') &&
+    hud.leaderboard.length > 0;
 
   const reasonLabel =
     hud.duelWinReason === 'kills'
@@ -1009,14 +1048,16 @@ export const MultiplayerResultsModal: React.FC<MultiplayerResultsModalProps> = (
 
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-6"
+      className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-4 sm:p-6"
       data-testid="mp-results-modal"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="mp-results-title"
-        className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-lg p-8 shadow-2xl animate-hud-pop"
+        className={`w-full ${
+          showLeaderboard ? 'max-w-2xl' : 'max-w-lg'
+        } bg-slate-900 border border-slate-700 rounded-lg p-6 sm:p-8 shadow-2xl animate-hud-pop max-h-[92vh] overflow-y-auto`}
       >
         <div className="text-xs font-bold tracking-widest uppercase text-slate-400 mb-1">
           {ROOM_MODE_INFO[hud.multiplayerMode].label} · {reasonLabel} · Room {hud.duelRoomCode}
@@ -1057,7 +1098,7 @@ export const MultiplayerResultsModal: React.FC<MultiplayerResultsModalProps> = (
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-3.5 mb-6">
+        <div className="grid grid-cols-3 gap-3.5 mb-5">
           <div className="bg-slate-950/80 border border-slate-800 rounded-md p-3">
             <div className="text-[11px] uppercase tracking-wider text-slate-400">
               Deaths
@@ -1083,6 +1124,20 @@ export const MultiplayerResultsModal: React.FC<MultiplayerResultsModalProps> = (
             </div>
           </div>
         </div>
+
+        {showLeaderboard && (
+          <div className="mb-6" data-testid="mp-results-leaderboard">
+            <div className="text-[11px] font-bold tracking-widest uppercase text-amber-300 mb-2">
+              {t('leaderboard_title')}
+            </div>
+            <LeaderboardTable
+              mode={hud.multiplayerMode}
+              entries={hud.leaderboard}
+              blueTeamKills={hud.blueTeamKills}
+              redTeamKills={hud.redTeamKills}
+            />
+          </div>
+        )}
 
         <div className="flex flex-col sm:flex-row items-stretch gap-3">
           {isHost ? (

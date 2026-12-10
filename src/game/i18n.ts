@@ -123,7 +123,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     mp_no_bots_banner: 'No Bots · Aim Assist Disabled',
     mp_first_to: 'First to {kills} · {time}',
 
-    // Results Modal
+    // Results Modal & Leaderboard
     results_victory: 'Victory',
     results_defeat: 'Defeat',
     results_draw: 'Draw',
@@ -134,6 +134,15 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     results_accuracy: 'Accuracy',
     results_headshots: 'Headshots',
     btn_rematch: 'Rematch',
+    leaderboard_title: 'Leaderboard',
+    leaderboard_tab_hint: 'Hold TAB · Full Board',
+    leaderboard_player: 'Player',
+    leaderboard_kills: 'K',
+    leaderboard_deaths: 'D',
+    leaderboard_kd: 'K/D',
+    leaderboard_hs: 'HS',
+    leaderboard_streak: 'Streak',
+    mp_lobby_expires: 'Auto-closes in {time}',
   },
 
   tr: {
@@ -244,7 +253,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     mp_no_bots_banner: 'Bot Yok · Nişan Yardımı Devre Dışı',
     mp_first_to: 'İlk {kills} Leşe Ulaşan · {time}',
 
-    // Results Modal
+    // Results Modal & Leaderboard
     results_victory: 'Zafer',
     results_defeat: 'Bozgun',
     results_draw: 'Beraberlik',
@@ -255,6 +264,15 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     results_accuracy: 'İsabet',
     results_headshots: 'Kafadan Vuruş',
     btn_rematch: 'Rövanş',
+    leaderboard_title: 'Liderlik Tablosu',
+    leaderboard_tab_hint: 'TAB Basılı Tut · Tam Tablo',
+    leaderboard_player: 'Oyuncu',
+    leaderboard_kills: 'L',
+    leaderboard_deaths: 'Ö',
+    leaderboard_kd: 'L/Ö',
+    leaderboard_hs: 'KV',
+    leaderboard_streak: 'Seri',
+    mp_lobby_expires: '{time} içinde kapanır',
   },
 
   es: {
@@ -365,7 +383,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     mp_no_bots_banner: 'Sin Bots · Ayuda Desactivada',
     mp_first_to: 'Primero a {kills} · {time}',
 
-    // Results Modal
+    // Results Modal & Leaderboard
     results_victory: 'Victoria',
     results_defeat: 'Derrota',
     results_draw: 'Empate',
@@ -376,6 +394,15 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     results_accuracy: 'Precisión',
     results_headshots: 'Tiros a la Cabeza',
     btn_rematch: 'Revancha',
+    leaderboard_title: 'Clasificación',
+    leaderboard_tab_hint: 'Mantén TAB · Tabla',
+    leaderboard_player: 'Jugador',
+    leaderboard_kills: 'B',
+    leaderboard_deaths: 'M',
+    leaderboard_kd: 'B/M',
+    leaderboard_hs: 'TC',
+    leaderboard_streak: 'Racha',
+    mp_lobby_expires: 'Cierra en {time}',
   },
 
   de: {
@@ -486,7 +513,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     mp_no_bots_banner: 'Keine Bots · Zielhilfe Deaktiviert',
     mp_first_to: 'Erster mit {kills} · {time}',
 
-    // Results Modal
+    // Results Modal & Leaderboard
     results_victory: 'Sieg',
     results_defeat: 'Niederlage',
     results_draw: 'Unentschieden',
@@ -497,6 +524,15 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     results_accuracy: 'Trefferquote',
     results_headshots: 'Kopftreffer',
     btn_rematch: 'Revanche',
+    leaderboard_title: 'Rangliste',
+    leaderboard_tab_hint: 'TAB Halten · Rangliste',
+    leaderboard_player: 'Spieler',
+    leaderboard_kills: 'A',
+    leaderboard_deaths: 'T',
+    leaderboard_kd: 'A/T',
+    leaderboard_hs: 'KT',
+    leaderboard_streak: 'Serie',
+    mp_lobby_expires: 'Schließt in {time}',
   },
 
   fr: {
@@ -607,7 +643,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     mp_no_bots_banner: 'Sans Bots · Aide à la Visée Désactivée',
     mp_first_to: 'Premier à {kills} · {time}',
 
-    // Results Modal
+    // Results Modal & Leaderboard
     results_victory: 'Victoire',
     results_defeat: 'Défaite',
     results_draw: 'Égalité',
@@ -618,6 +654,15 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     results_accuracy: 'Précision',
     results_headshots: 'Tirs à la Tête',
     btn_rematch: 'Revanche',
+    leaderboard_title: 'Classement',
+    leaderboard_tab_hint: 'Maintenir TAB · Tableau',
+    leaderboard_player: 'Joueur',
+    leaderboard_kills: 'É',
+    leaderboard_deaths: 'M',
+    leaderboard_kd: 'É/M',
+    leaderboard_hs: 'TT',
+    leaderboard_streak: 'Série',
+    mp_lobby_expires: 'Ferme dans {time}',
   },
 };
 
