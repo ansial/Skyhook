@@ -61,6 +61,7 @@ import {
   DEFAULT_CONTROL_BINDINGS,
   detectMobileFromSignals,
   formatControlCode,
+  isMobileRequestHeaders,
   isMobileUserAgent,
   rebindControl,
   resolveMobileControlsActive,
@@ -425,31 +426,38 @@ test('always-on bullet magnetism catches near-misses, respects wide misses, and 
 test('aim assist tracks unobstructed targets inside cone, ignores off-cone targets, and respects wall occlusion', () => {
   const eye = { x: 0, y: 10 + PLAYER_EYE_HEIGHT, z: 25 };
 
-  // 1. Target slightly to the left (-X, -Z), inside the cone -> positive yawDelta (rotating left toward -X)
+  // 1. Normal (unscoped) mode must never auto-aim even when target is near crosshair
   const nearLeftBot = makeTestBot('assist-bot', -1.8, 10.4, 0);
-  const step = computeAimAssistStep(0, 0, false, eye, [nearLeftBot], [], 0.016);
-  assert.equal(step.nearTarget, true);
-  assert.ok(step.yawDelta > 0, 'Should pull yaw toward target at -X');
+  const unscopedStep = computeAimAssistStep(0, 0, false, eye, [nearLeftBot], [], 0.016);
+  assert.equal(unscopedStep.nearTarget, false);
+  assert.equal(unscopedStep.yawDelta, 0);
+  assert.equal(unscopedStep.pitchDelta, 0);
 
-  // 2. Target far off-cone -> no aim assist
+  // 2. Scoped mode locks onto visible enemy inside the circular scope sight
+  const insideScopeBot = makeTestBot('scope-in-bot', -4.5, 10.4, 0);
+  const scopedStep = computeAimAssistStep(0, 0, true, eye, [insideScopeBot], [], 0.016);
+  assert.equal(scopedStep.nearTarget, true, 'Scoped auto-aim should lock onto enemy inside scope sight');
+  assert.ok(scopedStep.yawDelta > 0, 'Should pull yaw toward target at -X');
+
+  // 3. Scoped mode ignores enemy outside the circular scope sight
   const wideBot = makeTestBot('wide-assist-bot', 12, 10.4, 0);
-  const wideStep = computeAimAssistStep(0, 0, false, eye, [wideBot], [], 0.016);
-  assert.equal(wideStep.nearTarget, false);
-  assert.equal(wideStep.yawDelta, 0);
-  assert.equal(wideStep.pitchDelta, 0);
+  const outsideScopeStep = computeAimAssistStep(0, 0, true, eye, [wideBot], [], 0.016);
+  assert.equal(outsideScopeStep.nearTarget, false, 'Target outside scope sight should not trigger auto-aim');
+  assert.equal(outsideScopeStep.yawDelta, 0);
+  assert.equal(outsideScopeStep.pitchDelta, 0);
 
-  // 3. Wall between player and target -> no aim assist through cover
+  // 4. Wall between player and target inside scope sight -> no auto-aim through cover
   const wallBox = {
     id: 'assist-cover',
-    minX: -4,
-    maxX: 4,
+    minX: -6,
+    maxX: 2,
     minY: 8,
     maxY: 16,
     minZ: 10,
     maxZ: 12,
     style: 'neutral' as const,
   };
-  const blockedStep = computeAimAssistStep(0, 0, false, eye, [nearLeftBot], [wallBox], 0.016);
+  const blockedStep = computeAimAssistStep(0, 0, true, eye, [insideScopeBot], [wallBox], 0.016);
   assert.equal(blockedStep.nearTarget, false);
   assert.equal(blockedStep.yawDelta, 0);
 });
@@ -1346,12 +1354,45 @@ test('mobile detection, mode resolution, analog thumbstick physics, wide grapple
   assert.equal(isMobileUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), false);
 
   assert.equal(
+    isMobileRequestHeaders({
+      'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+      'sec-ch-ua-mobile': '?1',
+    }),
+    true
+  );
+  assert.equal(
+    isMobileRequestHeaders({
+      'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+      'sec-ch-ua-platform': '"Android"',
+    }),
+    true
+  );
+  assert.equal(
+    isMobileRequestHeaders({
+      'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      'sec-ch-ua-mobile': '?0',
+      'sec-ch-ua-platform': '"Windows"',
+    }),
+    false
+  );
+
+  assert.equal(
     detectMobileFromSignals({
       coarsePointer: true,
       anyCoarseNoHover: true,
       maxTouchPoints: 5,
       innerWidth: 844,
       userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+    }),
+    true
+  );
+  assert.equal(
+    detectMobileFromSignals({
+      coarsePointer: false,
+      anyCoarseNoHover: false,
+      maxTouchPoints: 5,
+      innerWidth: 1366,
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
     }),
     true
   );

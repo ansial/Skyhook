@@ -129,15 +129,51 @@ export interface MobileDetectSignals {
   maxTouchPoints: number;
   innerWidth: number;
   userAgent: string;
+  userAgentDataMobile?: boolean;
 }
 
 export function isMobileUserAgent(userAgent: string): boolean {
-  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet|Silk|Kindle|CriOS|FxiOS|EdgiOS|SamsungBrowser|UCBrowser|HarmonyOS|Mobi/i.test(
     userAgent
   );
 }
 
+function readHeaderString(
+  headers: Record<string, string | string[] | undefined>,
+  name: string
+): string {
+  const raw = headers[name] ?? headers[name.toLowerCase()];
+  if (Array.isArray(raw)) {
+    return raw.join(', ');
+  }
+  return typeof raw === 'string' ? raw : '';
+}
+
+export function isMobileRequestHeaders(
+  headers: Record<string, string | string[] | undefined>
+): boolean {
+  const chMobile = readHeaderString(headers, 'sec-ch-ua-mobile').trim();
+  if (chMobile === '?1' || chMobile === '1' || chMobile.toLowerCase() === 'true') {
+    return true;
+  }
+  const chPlatform = readHeaderString(headers, 'sec-ch-ua-platform');
+  if (/android|ios|harmonyos/i.test(chPlatform)) {
+    return true;
+  }
+  if (readHeaderString(headers, 'x-wap-profile') || readHeaderString(headers, 'profile')) {
+    return true;
+  }
+  const ua = readHeaderString(headers, 'user-agent');
+  return isMobileUserAgent(ua);
+}
+
 export function detectMobileFromSignals(signals: MobileDetectSignals): boolean {
+  if (signals.userAgentDataMobile) {
+    return true;
+  }
+  if (/Macintosh/i.test(signals.userAgent) && signals.maxTouchPoints > 1) {
+    return true;
+  }
   if (signals.coarsePointer || signals.anyCoarseNoHover) {
     return true;
   }
@@ -157,8 +193,18 @@ export function detectMobileDevice(): boolean {
   const coarsePointer = Boolean(
     window.matchMedia?.('(pointer: coarse)').matches
   );
+  const anyCoarse = Boolean(
+    window.matchMedia?.('(any-pointer: coarse)').matches
+  );
+  const finePointer = Boolean(
+    window.matchMedia?.('(pointer: fine)').matches
+  );
   const anyCoarseNoHover = Boolean(
-    window.matchMedia?.('(any-pointer: coarse) and (hover: none)').matches
+    window.matchMedia?.('(any-pointer: coarse) and (hover: none)').matches ||
+      (anyCoarse && !finePointer)
+  );
+  const uaDataMobile = Boolean(
+    (navigator as { userAgentData?: { mobile?: boolean } }).userAgentData?.mobile
   );
   return detectMobileFromSignals({
     coarsePointer,
@@ -166,6 +212,7 @@ export function detectMobileDevice(): boolean {
     maxTouchPoints: navigator.maxTouchPoints ?? 0,
     innerWidth: window.innerWidth || 1440,
     userAgent: navigator.userAgent || '',
+    userAgentDataMobile: uaDataMobile,
   });
 }
 

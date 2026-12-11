@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { RawData } from 'ws';
-import { isMobileUserAgent } from './src/game/controls.ts';
+import { isMobileRequestHeaders } from './src/game/controls.ts';
 import {
   MultiplayerRoomStore,
   sanitizeClientToken,
@@ -77,6 +77,7 @@ function broadcastPublicRooms(): void {
         payload = JSON.stringify({
           type: 'rooms_list',
           rooms: store.listPublicRooms(c.platform),
+          platform: c.platform,
         } satisfies ServerWsMessage);
         serializedByPlatform[c.platform] = payload;
       }
@@ -261,6 +262,7 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
       sendToClient(client, {
         type: 'rooms_list',
         rooms: store.listPublicRooms(platform),
+        platform,
       });
       break;
     }
@@ -470,18 +472,34 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
 async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('Accept-CH', 'Sec-CH-UA-Mobile, Sec-CH-UA-Platform');
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, rooms: store.getRoomCount() });
   });
 
+  app.get('/api/platform', (req, res) => {
+    const uaMobile = isMobileRequestHeaders(req.headers);
+    const platform: PlayerPlatform = uaMobile
+      ? 'mobile'
+      : sanitizePlayerPlatform(req.query.platform);
+    res.json({ platform, uaMobile });
+  });
+
   app.get('/api/rooms', (req, res) => {
-    const uaMobile = isMobileUserAgent(String(req.headers['user-agent'] ?? ''));
+    const uaMobile = isMobileRequestHeaders(req.headers);
     const rawPlatform = req.query.platform;
     const platformFilter: PlayerPlatform = uaMobile
       ? 'mobile'
       : sanitizePlayerPlatform(rawPlatform);
-    res.json({ rooms: store.listPublicRooms(platformFilter) });
+    res.json({
+      rooms: store.listPublicRooms(platformFilter),
+      platform: platformFilter,
+      uaMobile,
+    });
   });
 
   if (isProd) {
@@ -520,7 +538,16 @@ async function startServer(): Promise<void> {
 
   wss.on('connection', (ws, req) => {
     const id = `p_${crypto.randomBytes(6).toString('hex')}`;
-    const uaMobile = isMobileUserAgent(String(req?.headers?.['user-agent'] ?? ''));
+    const uaMobile = isMobileRequestHeaders(req?.headers ?? {});
+    let queryPlatform: string | null = null;
+    try {
+      queryPlatform = new URL(req?.url ?? '/ws', 'http://localhost').searchParams.get('platform');
+    } catch {
+      queryPlatform = null;
+    }
+    const initialPlatform: PlayerPlatform = uaMobile
+      ? 'mobile'
+      : sanitizePlayerPlatform(queryPlatform);
     const client: ClientConnection = {
       id,
       ws,
@@ -529,7 +556,7 @@ async function startServer(): Promise<void> {
       rateCount: 0,
       clientToken: null,
       uaIsMobile: uaMobile,
-      platform: uaMobile ? 'mobile' : 'desktop',
+      platform: initialPlatform,
       cleanedUp: false,
     };
     clients.set(id, client);

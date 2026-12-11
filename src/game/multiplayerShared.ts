@@ -350,7 +350,7 @@ export type ServerWsMessage =
       room: MultiplayerRoomSnapshot;
     }
   | { type: 'match_ended'; room: MultiplayerRoomSnapshot }
-  | { type: 'rooms_list'; rooms: PublicRoomSummary[] }
+  | { type: 'rooms_list'; rooms: PublicRoomSummary[]; platform?: PlayerPlatform }
   | { type: 'room_closed'; code: string; reason: 'timeout'; message: string }
   | { type: 'pong'; clientTime: number }
   | { type: 'error'; message: string; code?: string };

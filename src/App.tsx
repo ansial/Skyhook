@@ -168,7 +168,21 @@ export default function App() {
       engineRef.current = engine;
 
       const client = new MultiplayerClient();
+      const initialPlatform = detectMobileDevice() ? 'mobile' : 'desktop';
+      client.setPreferredPlatform(initialPlatform);
       mpClientRef.current = client;
+
+      fetch(`/api/platform?platform=${encodeURIComponent(initialPlatform)}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { platform?: string; uaMobile?: boolean } | null) => {
+          if (data && (data.uaMobile || data.platform === 'mobile')) {
+            client.setPreferredPlatform('mobile');
+            engine.setServerDetectedMobile(true);
+          }
+        })
+        .catch(() => {
+          // Ignore platform probe errors when offline
+        });
 
       client.setHandlers({
         onWelcome: (playerId, room) => {
@@ -217,7 +231,10 @@ export default function App() {
           setMpRoom(room);
           engine.handleMultiplayerMatchEnded(room);
         },
-        onRoomsList: (rooms) => {
+        onRoomsList: (rooms, serverPlatform) => {
+          if (serverPlatform === 'mobile') {
+            engine.setServerDetectedMobile(true);
+          }
           setPublicRooms(rooms);
           setRoomsLoading(false);
         },
@@ -269,11 +286,22 @@ export default function App() {
 
   const refreshPublicRooms = useCallback(async () => {
     const platform = hudRef.current.devicePlatform;
+    mpClientRef.current?.setPreferredPlatform(platform);
     setRoomsLoading(true);
+    let resolvedPlatform = platform;
     try {
       const res = await fetch(`/api/rooms?platform=${encodeURIComponent(platform)}`);
       if (res.ok) {
-        const data = (await res.json()) as { rooms?: PublicRoomSummary[] };
+        const data = (await res.json()) as {
+          rooms?: PublicRoomSummary[];
+          platform?: 'mobile' | 'desktop';
+          uaMobile?: boolean;
+        };
+        if (data.uaMobile || data.platform === 'mobile') {
+          resolvedPlatform = 'mobile';
+          mpClientRef.current?.setPreferredPlatform('mobile');
+          engineRef.current?.setServerDetectedMobile(true);
+        }
         if (Array.isArray(data.rooms)) {
           setPublicRooms(data.rooms);
         }
@@ -283,7 +311,7 @@ export default function App() {
     } finally {
       setRoomsLoading(false);
     }
-    mpClientRef.current?.subscribeRooms(platform).catch(() => {
+    mpClientRef.current?.subscribeRooms(resolvedPlatform).catch(() => {
       setRoomsLoading(false);
     });
   }, []);

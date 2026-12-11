@@ -445,8 +445,13 @@ export function computeAimAssistStep(
   boxes: ArenaBox[],
   dt: number
 ): AimAssistStep {
+  if (!scoped) {
+    return { yawDelta: 0, pitchDelta: 0, nearTarget: false };
+  }
+
   const aimDir = getLookDirection(playerYaw, playerPitch);
-  const minDot = scoped ? 0.9962 : 0.9935;
+  // Matches the circular 2.0x scope lens aperture (~19.2 deg radius at 44 deg FOV)
+  const minDot = 0.944;
   let bestDot = minDot;
   let bestDir: Vec3 | null = null;
 
@@ -454,9 +459,9 @@ export function computeAimAssistStep(
     const bot = bots[i];
     if (!bot.alive) continue;
 
-    const targetY = bot.pos.y + (scoped ? BOT_HEAD_CENTER_Y : 1.35 * CHARACTER_SCALE);
+    const primaryY = bot.pos.y + BOT_HEAD_CENTER_Y;
     const tx = bot.pos.x - eyeOrigin.x;
-    const ty = targetY - eyeOrigin.y;
+    const ty = primaryY - eyeOrigin.y;
     const tz = bot.pos.z - eyeOrigin.z;
     const dist = Math.hypot(tx, ty, tz);
     if (dist < 1.5 || dist > SNIPER_MAX_RANGE) continue;
@@ -465,19 +470,44 @@ export function computeAimAssistStep(
     const dy = ty / dist;
     const dz = tz / dist;
     const dot = aimDir.x * dx + aimDir.y * dy + aimDir.z * dz;
-    if (dot < bestDot) continue;
 
-    const wallBlock = raycastBoxes(
-      eyeOrigin,
-      { x: dx, y: dy, z: dz },
-      boxes,
-      Math.max(0.1, dist - 0.5),
-      false
-    );
-    if (wallBlock) continue;
+    if (dot >= bestDot) {
+      const wallBlock = raycastBoxes(
+        eyeOrigin,
+        { x: dx, y: dy, z: dz },
+        boxes,
+        Math.max(0.1, dist - 0.5),
+        false
+      );
+      if (!wallBlock) {
+        bestDot = dot;
+        bestDir = { x: dx, y: dy, z: dz };
+        continue;
+      }
+    }
 
-    bestDot = dot;
-    bestDir = { x: dx, y: dy, z: dz };
+    const chestY = bot.pos.y + 1.05 * CHARACTER_SCALE;
+    const cy = chestY - eyeOrigin.y;
+    const cDist = Math.hypot(tx, cy, tz);
+    if (cDist >= 1.5 && cDist <= SNIPER_MAX_RANGE) {
+      const cdx = tx / cDist;
+      const cdy = cy / cDist;
+      const cdz = tz / cDist;
+      const cDot = aimDir.x * cdx + aimDir.y * cdy + aimDir.z * cdz;
+      if (cDot >= bestDot) {
+        const chestBlocked = raycastBoxes(
+          eyeOrigin,
+          { x: cdx, y: cdy, z: cdz },
+          boxes,
+          Math.max(0.1, cDist - 0.5),
+          false
+        );
+        if (!chestBlocked) {
+          bestDot = cDot;
+          bestDir = { x: cdx, y: cdy, z: cdz };
+        }
+      }
+    }
   }
 
   if (!bestDir) {
@@ -492,9 +522,9 @@ export function computeAimAssistStep(
   );
   const dpitch = targetPitch - playerPitch;
 
-  const rate = scoped ? 5.2 : 3.8;
+  const rate = 22.0;
   const alpha = 1 - Math.exp(-rate * Math.max(0, dt));
-  const maxStep = 1.65 * Math.max(0, dt);
+  const maxStep = 14.0 * Math.max(0, dt);
 
   return {
     yawDelta: Math.max(-maxStep, Math.min(maxStep, dyaw * alpha)),

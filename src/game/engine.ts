@@ -202,6 +202,7 @@ export class SkyhookEngine {
   private mobileUiMode: MobileUiMode = 'auto';
   private detectedMobileDevice = false;
   private observedTouchInput = false;
+  private serverDetectedMobile = false;
   private mobileControlsActive = false;
   private touchAutoFire = false;
   private touchMoveX = 0;
@@ -249,7 +250,7 @@ export class SkyhookEngine {
   private sensitivity = 1.0;
   private toggleSniper = false;
   private showHitboxes = false;
-  private aimAssist = false;
+  private aimAssist = true;
   private controls: ControlBindings = { ...DEFAULT_CONTROL_BINDINGS };
   private sniperColorId: SniperColorId = 'cobalt-sky';
   private mapColorId: MapColorId = DEFAULT_MAP_COLOR_ID;
@@ -1390,8 +1391,30 @@ export class SkyhookEngine {
     this.emitHud();
   }
 
+  private enableMobileDefaultsIfUnset(): void {
+    try {
+      if (localStorage.getItem('skyhook_aim_assist') === null) {
+        this.aimAssist = true;
+      }
+      if (localStorage.getItem('skyhook_touch_autofire') === null) {
+        this.touchAutoFire = true;
+      }
+    } catch {
+      this.aimAssist = true;
+      this.touchAutoFire = true;
+    }
+  }
+
+  public setServerDetectedMobile(mobile: boolean): void {
+    if (!mobile || this.serverDetectedMobile) return;
+    this.serverDetectedMobile = true;
+    this.enableMobileDefaultsIfUnset();
+    this.refreshMobileControlsState();
+    this.emitHud();
+  }
+
   private getDevicePlatform(): PlayerPlatform {
-    return this.detectedMobileDevice || this.observedTouchInput
+    return this.detectedMobileDevice || this.observedTouchInput || this.serverDetectedMobile
       ? 'mobile'
       : 'desktop';
   }
@@ -1404,7 +1427,7 @@ export class SkyhookEngine {
     } else {
       this.mobileControlsActive = resolveMobileControlsActive(
         this.mobileUiMode,
-        this.detectedMobileDevice,
+        this.detectedMobileDevice || this.serverDetectedMobile,
         this.observedTouchInput
       );
     }
@@ -1470,26 +1493,7 @@ export class SkyhookEngine {
       : this.player.grapple.active
         ? 0.0042
         : 0.0048;
-    let sens = baseSens * this.sensitivity;
-    if (this.aimAssist && this.matchMode === 'singleplayer') {
-      const eyeOrigin: Vec3 = {
-        x: this.player.pos.x,
-        y: this.player.pos.y + this.player.eyeHeight,
-        z: this.player.pos.z,
-      };
-      const assist = computeAimAssistStep(
-        this.player.yaw,
-        this.player.pitch,
-        this.player.scoped,
-        eyeOrigin,
-        this.getAimAssistTargets(),
-        ARENA_BOXES,
-        0.016
-      );
-      if (assist.nearTarget) {
-        sens *= 0.55;
-      }
-    }
+    const sens = baseSens * this.sensitivity;
     if (dx !== 0 || dy !== 0) {
       this.idleTimer = 0;
       this.idleInspectTriggered = false;
@@ -1968,27 +1972,7 @@ export class SkyhookEngine {
       : this.player.grapple.active
         ? 0.0016
         : 0.00195;
-    let sens = baseSens * this.sensitivity;
-    if (this.aimAssist && this.matchMode === 'singleplayer') {
-      const eyeOrigin: Vec3 = {
-        x: this.player.pos.x,
-        y: this.player.pos.y + this.player.eyeHeight,
-        z: this.player.pos.z,
-      };
-      const aimTargets = this.getAimAssistTargets();
-      const assist = computeAimAssistStep(
-        this.player.yaw,
-        this.player.pitch,
-        this.player.scoped,
-        eyeOrigin,
-        aimTargets,
-        ARENA_BOXES,
-        0.016
-      );
-      if (assist.nearTarget) {
-        sens *= 0.55;
-      }
-    }
+    const sens = baseSens * this.sensitivity;
     if (e.movementX !== 0 || e.movementY !== 0) {
       this.idleTimer = 0;
       this.idleInspectTriggered = false;
@@ -2036,12 +2020,22 @@ export class SkyhookEngine {
     this.emitHud();
   };
 
+  private markTouchInputObserved(): void {
+    if (this.observedTouchInput) return;
+    this.observedTouchInput = true;
+    this.enableMobileDefaultsIfUnset();
+    this.refreshMobileControlsState();
+    this.emitHud();
+  }
+
   private handleGlobalPointerDown = (e: PointerEvent): void => {
-    if (e.pointerType === 'touch' && !this.observedTouchInput) {
-      this.observedTouchInput = true;
-      this.refreshMobileControlsState();
-      this.emitHud();
+    if (e.pointerType === 'touch') {
+      this.markTouchInputObserved();
     }
+  };
+
+  private handleGlobalTouchStart = (): void => {
+    this.markTouchInputObserved();
   };
 
   private handleWindowResize = (): void => {
@@ -2072,7 +2066,14 @@ export class SkyhookEngine {
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('mousemove', this.handleMouseMove);
     window.addEventListener('mouseup', this.handleMouseUp);
-    window.addEventListener('pointerdown', this.handleGlobalPointerDown, { passive: true });
+    window.addEventListener('pointerdown', this.handleGlobalPointerDown, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener('touchstart', this.handleGlobalTouchStart, {
+      capture: true,
+      passive: true,
+    });
     window.addEventListener('resize', this.handleWindowResize);
     this.renderer.domElement.addEventListener('mousedown', this.handleMouseDown);
     this.renderer.domElement.addEventListener('contextmenu', this.handleContextMenu);
@@ -2880,7 +2881,12 @@ export class SkyhookEngine {
       }
     }
 
-    if (this.aimAssist && this.matchMode === 'singleplayer' && this.inspectTimer <= 0) {
+    if (
+      this.aimAssist &&
+      this.matchMode === 'singleplayer' &&
+      this.inspectTimer <= 0 &&
+      this.player.scoped
+    ) {
       const eyeOrigin: Vec3 = {
         x: this.player.pos.x,
         y: this.player.pos.y + this.player.eyeHeight,
@@ -3830,7 +3836,8 @@ export class SkyhookEngine {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('mousemove', this.handleMouseMove);
     window.removeEventListener('mouseup', this.handleMouseUp);
-    window.removeEventListener('pointerdown', this.handleGlobalPointerDown);
+    window.removeEventListener('pointerdown', this.handleGlobalPointerDown, true);
+    window.removeEventListener('touchstart', this.handleGlobalTouchStart, true);
     window.removeEventListener('resize', this.handleWindowResize);
     this.renderer.domElement.removeEventListener('mousedown', this.handleMouseDown);
     this.renderer.domElement.removeEventListener('contextmenu', this.handleContextMenu);

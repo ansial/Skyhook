@@ -46,7 +46,7 @@ export interface MultiplayerClientHandlers {
     room: MultiplayerRoomSnapshot
   ) => void;
   onMatchEnded?: (room: MultiplayerRoomSnapshot) => void;
-  onRoomsList?: (rooms: PublicRoomSummary[]) => void;
+  onRoomsList?: (rooms: PublicRoomSummary[], platform?: PlayerPlatform) => void;
   onRoomClosed?: (code: string, reason: 'timeout', message: string) => void;
   onError?: (message: string, code?: string) => void;
   onConnectionChange?: (connected: boolean) => void;
@@ -86,6 +86,10 @@ export class MultiplayerClient {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
+  public setPreferredPlatform(platform: PlayerPlatform): void {
+    this.preferredPlatform = platform;
+  }
+
   public async ensureConnected(): Promise<void> {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       return;
@@ -95,7 +99,7 @@ export class MultiplayerClient {
     }
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${protocol}//${window.location.host}/ws`;
+    const url = `${protocol}//${window.location.host}/ws?platform=${encodeURIComponent(this.preferredPlatform)}`;
 
     this.connectPromise = new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(url);
@@ -202,7 +206,7 @@ export class MultiplayerClient {
             this.handlers.onMatchEnded?.(msg.room);
             break;
           case 'rooms_list':
-            this.handlers.onRoomsList?.(msg.rooms);
+            this.handlers.onRoomsList?.(msg.rooms, msg.platform);
             break;
           case 'room_closed':
             this.lastRoom = null;
