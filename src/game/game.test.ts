@@ -34,6 +34,7 @@ import {
   damageEntity,
   getHealth,
   getTargetHitboxDimensions,
+  hasClearCrosshairTarget,
   MAX_HEALTH,
   regenHalfMissingHealth,
   RESPAWN_SHIELD_DURATION,
@@ -58,8 +59,12 @@ import {
 import {
   computeCategoryVolume,
   DEFAULT_CONTROL_BINDINGS,
+  detectMobileFromSignals,
   formatControlCode,
+  isMobileUserAgent,
   rebindControl,
+  resolveMobileControlsActive,
+  sanitizeMobileUiMode,
 } from './controls';
 import {
   computeInspectPlayDuration,
@@ -1334,5 +1339,156 @@ test('multiplayer syncs crouch/slide flags and lowers head & body hitboxes accur
   assert.equal((p1Motion!.flags & 4) !== 0, true, 'Crouching flag bit must be set');
   assert.equal((p1Motion!.flags & 8) !== 0, true, 'Sliding flag bit must be set');
 });
+
+test('mobile detection, mode resolution, analog thumbstick physics, wide grapple cone, and auto-fire check work cleanly', () => {
+  // 1. Mobile detection signals & mode resolution
+  assert.equal(isMobileUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)'), true);
+  assert.equal(isMobileUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), false);
+
+  assert.equal(
+    detectMobileFromSignals({
+      coarsePointer: true,
+      anyCoarseNoHover: true,
+      maxTouchPoints: 5,
+      innerWidth: 844,
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+    }),
+    true
+  );
+  assert.equal(
+    detectMobileFromSignals({
+      coarsePointer: false,
+      anyCoarseNoHover: false,
+      maxTouchPoints: 0,
+      innerWidth: 1440,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    }),
+    false
+  );
+
+  assert.equal(sanitizeMobileUiMode('on'), 'on');
+  assert.equal(sanitizeMobileUiMode('off'), 'off');
+  assert.equal(sanitizeMobileUiMode('invalid'), 'auto');
+
+  assert.equal(resolveMobileControlsActive('auto', true, false), true);
+  assert.equal(resolveMobileControlsActive('auto', false, true), true);
+  assert.equal(resolveMobileControlsActive('auto', false, false), false);
+  assert.equal(resolveMobileControlsActive('on', false, false), true);
+  assert.equal(resolveMobileControlsActive('off', true, true), false);
+
+  // 2. Analog thumbstick proportional walk vs >=0.72 full sprint
+  const halfTiltPlayer = createInitialPlayer({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0 });
+  const halfInput = emptyInput();
+  halfInput.analogX = 0;
+  halfInput.analogY = 0.2;
+  for (let i = 0; i < 45; i++) {
+    stepPlayerPhysics(halfTiltPlayer, halfInput, [], [], [], 1 / 60);
+  }
+
+  const fullTiltPlayer = createInitialPlayer({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0 });
+  const fullInput = emptyInput();
+  fullInput.analogX = 0;
+  fullInput.analogY = 0.8; // >= 0.72 maps to 1.0 full sprint
+  for (let i = 0; i < 45; i++) {
+    stepPlayerPhysics(fullTiltPlayer, fullInput, [], [], [], 1 / 60);
+  }
+  assert.ok(fullTiltPlayer.pos.z < halfTiltPlayer.pos.z, 'Full stick tilt should outrun light tilt');
+
+  // 3. Mobile wider grapple cone (0.9) attaches when slightly off-center where desktop (0.965) misses
+  const eye = { x: 0, y: 5, z: 40 };
+  const ring = { id: 'ring-wide', x: 0, y: 20, z: 10, radius: 2.2 };
+  const exactPitch = Math.atan2(20 - 5, 40 - 10);
+  const offAngleDir = getLookDirection(0.42, exactPitch); // ~0.93 dot: misses desktop 0.965, hits mobile 0.90
+  assert.equal(findGrappleTarget(eye, offAngleDir, [ring], [], undefined, 0.965), null);
+  assert.ok(findGrappleTarget(eye, offAngleDir, [ring], [], undefined, 0.9) !== null);
+
+  // 4. Touch Auto-Fire helper checks unobstructed target alignment and wall occlusion
+  const alignedBot = makeTestBot('autofire-bot', 0, 10, 0);
+  const shooterEye = { x: 0, y: 10 + PLAYER_EYE_HEIGHT - 0.3, z: 20 };
+  const straightAim = getLookDirection(0, 0);
+  assert.equal(hasClearCrosshairTarget(shooterEye, straightAim, [alignedBot], []), true);
+
+  const wallBox = {
+    id: 'autofire-wall',
+    minX: -3,
+    maxX: 3,
+    minY: 8,
+    maxY: 16,
+    minZ: 9,
+    maxZ: 11,
+    style: 'neutral' as const,
+  };
+  assert.equal(hasClearCrosshairTarget(shooterEye, straightAim, [alignedBot], [wallBox]), false);
+  assert.equal(
+    hasClearCrosshairTarget(shooterEye, getLookDirection(0.6, 0), [alignedBot], []),
+    false
+  );
+});
+
+test('multiplayer blocks crossplay and isolates mobile and desktop room pools', () => {
+  const store = new MultiplayerRoomStore();
+
+  const desktopCreated = store.createRoom('d1', 'DeskHost', 'cobalt-sky', 'public', 'desktop');
+  const mobileCreated = store.createRoom('m1', 'MobHost', 'solar-amber', 'public', 'mobile');
+
+  assert.equal(desktopCreated.room.platform, 'desktop');
+  assert.equal(mobileCreated.room.platform, 'mobile');
+
+  // Public room browser strictly filters by platform
+  const desktopRooms = store.listPublicRooms('desktop');
+  assert.equal(desktopRooms.length, 1);
+  assert.equal(desktopRooms[0].code, desktopCreated.room.code);
+  assert.equal(desktopRooms[0].platform, 'desktop');
+
+  const mobileRooms = store.listPublicRooms('mobile');
+  assert.equal(mobileRooms.length, 1);
+  assert.equal(mobileRooms[0].code, mobileCreated.room.code);
+  assert.equal(mobileRooms[0].platform, 'mobile');
+
+  // Crossplay join attempts are rejected with CROSSPLAY_BLOCKED
+  const mobIntoDesk = store.joinRoom(
+    desktopCreated.room.code,
+    'm2',
+    'MobPlayer',
+    'cobalt-sky',
+    'mobile'
+  );
+  assert.equal(mobIntoDesk.ok, false);
+  if (!mobIntoDesk.ok) {
+    assert.equal(mobIntoDesk.errorCode, 'CROSSPLAY_BLOCKED');
+  }
+
+  const deskIntoMob = store.joinRoom(
+    mobileCreated.room.code,
+    'd2',
+    'DeskPlayer',
+    'cobalt-sky',
+    'desktop'
+  );
+  assert.equal(deskIntoMob.ok, false);
+  if (!deskIntoMob.ok) {
+    assert.equal(deskIntoMob.errorCode, 'CROSSPLAY_BLOCKED');
+  }
+
+  // Matching-platform players join successfully
+  const deskMatch = store.joinRoom(
+    desktopCreated.room.code,
+    'd2',
+    'DeskGuest',
+    'cobalt-sky',
+    'desktop'
+  );
+  assert.equal(deskMatch.ok, true);
+
+  const mobMatch = store.joinRoom(
+    mobileCreated.room.code,
+    'm2',
+    'MobGuest',
+    'solar-amber',
+    'mobile'
+  );
+  assert.equal(mobMatch.ok, true);
+});
+
 
 

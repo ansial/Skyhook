@@ -88,11 +88,17 @@ export interface PlayerState {
   eyeHeight: number;
 }
 
+export type MobileUiMode = 'auto' | 'on' | 'off';
+export type PlayerPlatform = 'mobile' | 'desktop';
+
 export interface InputState {
   forward: boolean;
   backward: boolean;
   left: boolean;
   right: boolean;
+  analogX?: number;
+  analogY?: number;
+  grappleMinDot?: number;
   jumpHeld: boolean;
   jumpJustPressed: boolean;
   jumpJustReleased: boolean;
@@ -504,6 +510,10 @@ export interface HudSnapshot {
   toggleSniper: boolean;
   showHitboxes: boolean;
   aimAssist: boolean;
+  mobileUiMode: MobileUiMode;
+  mobileControlsActive: boolean;
+  devicePlatform: PlayerPlatform;
+  touchAutoFire: boolean;
   controls: ControlBindings;
   respawnCooldown: number;
   respawnShieldTimer: number;

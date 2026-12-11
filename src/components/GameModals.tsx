@@ -14,6 +14,7 @@ import {
   HudSnapshot,
   MAP_COLOR_SCHEMES,
   MapColorId,
+  MobileUiMode,
   SniperColorId,
   SoundSettings,
 } from '../game/types';
@@ -35,6 +36,11 @@ interface PauseModalProps {
   onShowHitboxesChange: (enabled: boolean) => void;
   aimAssist: boolean;
   onAimAssistChange: (enabled: boolean) => void;
+  mobileUiMode: MobileUiMode;
+  mobileControlsActive: boolean;
+  onMobileUiModeChange: (mode: MobileUiMode) => void;
+  touchAutoFire: boolean;
+  onTouchAutoFireChange: (enabled: boolean) => void;
   soundSettings: SoundSettings;
   muted: boolean;
   onSoundSettingsChange: (partial: Partial<SoundSettings>) => void;
@@ -62,6 +68,11 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onShowHitboxesChange,
   aimAssist,
   onAimAssistChange,
+  mobileUiMode,
+  mobileControlsActive,
+  onMobileUiModeChange,
+  touchAutoFire,
+  onTouchAutoFireChange,
   soundSettings,
   muted,
   onSoundSettingsChange,
@@ -359,6 +370,101 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 {matchMode === 'multiplayer' ? 'Disabled' : aimAssist ? 'On' : 'Off'}
               </span>
             </button>
+
+            {/* Mobile Touch UI Mode Selector */}
+            <div
+              className={`w-full flex items-center justify-between gap-3 border rounded-md px-3.5 py-2 ${
+                matchMode === 'multiplayer'
+                  ? 'bg-slate-950/45 border-slate-800 opacity-65'
+                  : 'bg-slate-950/80 border-slate-700'
+              }`}
+            >
+              <div className="text-left min-w-0">
+                <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
+                  {t('pause_mobile_ui')}
+                </div>
+                <div className="text-xs font-semibold text-slate-200 truncate">
+                  {matchMode === 'multiplayer'
+                    ? 'Locked in Multiplayer · Crossplay disabled'
+                    : mobileControlsActive
+                      ? 'Touch HUD Active'
+                      : 'Desktop HUD Active'}
+                </div>
+              </div>
+              <div
+                className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-700 rounded shrink-0"
+                role="group"
+                aria-label={t('pause_mobile_ui')}
+              >
+                {(['auto', 'on', 'off'] as MobileUiMode[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={matchMode === 'multiplayer'}
+                    data-testid={`mobile-ui-${mode}`}
+                    onClick={() => {
+                      if (matchMode === 'multiplayer') return;
+                      onMobileUiModeChange(mode);
+                    }}
+                    className={`px-2.5 py-1 text-xs font-mono-hud font-bold uppercase rounded transition-colors whitespace-nowrap shrink-0 ${
+                      matchMode === 'multiplayer'
+                        ? mobileUiMode === mode
+                          ? 'bg-slate-700 text-slate-200 cursor-not-allowed'
+                          : 'text-slate-500 cursor-not-allowed'
+                        : mobileUiMode === mode
+                          ? 'bg-amber-500 text-slate-950 cursor-pointer'
+                          : 'text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer'
+                    }`}
+                  >
+                    {t(`pause_mobile_ui_${mode}`)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Touch Auto-Fire Option (Singleplayer + Mobile HUD) */}
+            {mobileControlsActive && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={matchMode === 'multiplayer' ? false : touchAutoFire}
+                disabled={matchMode === 'multiplayer'}
+                data-testid="toggle-touch-autofire-button"
+                onClick={() => {
+                  if (matchMode === 'multiplayer') return;
+                  onTouchAutoFireChange(!touchAutoFire);
+                }}
+                className={`w-full flex items-center justify-between border rounded-md px-3.5 py-2 transition-colors ${
+                  matchMode === 'multiplayer'
+                    ? 'bg-slate-950/45 border-slate-800 opacity-55 cursor-not-allowed'
+                    : 'bg-slate-950/80 hover:bg-slate-800/90 border-slate-700 cursor-pointer'
+                }`}
+              >
+                <div className="text-left">
+                  <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
+                    {t('pause_touch_autofire')}
+                  </div>
+                  <div className="text-xs font-semibold text-white">
+                    {matchMode === 'multiplayer'
+                      ? 'Disabled in Multiplayer · Manual touch fire'
+                      : touchAutoFire
+                        ? t('pause_touch_autofire_on')
+                        : t('pause_touch_autofire_off')}
+                  </div>
+                </div>
+                <span
+                  className={`px-2.5 py-0.5 rounded text-xs font-mono-hud font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
+                    matchMode === 'multiplayer'
+                      ? 'bg-slate-900 text-rose-300 border border-rose-500/40'
+                      : touchAutoFire
+                        ? 'bg-emerald-400 text-slate-950'
+                        : 'bg-slate-800 text-slate-300 border border-slate-600'
+                  }`}
+                >
+                  {matchMode === 'multiplayer' ? 'Disabled' : touchAutoFire ? 'On' : 'Off'}
+                </span>
+              </button>
+            )}
 
             {/* Sniper Color Option */}
             <button

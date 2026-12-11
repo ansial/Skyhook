@@ -1,4 +1,4 @@
-import { ControlAction, ControlBindings, SoundSettings } from './types';
+import { ControlAction, ControlBindings, MobileUiMode, SoundSettings } from './types';
 
 export const DEFAULT_CONTROL_BINDINGS: ControlBindings = {
   moveForward: 'KeyW',
@@ -122,3 +122,67 @@ export function computeCategoryVolume(
   const sub = clampVolume(category === 'sniper' ? settings.sniper : settings.game);
   return Math.round(master * sub * 1000) / 1000;
 }
+
+export interface MobileDetectSignals {
+  coarsePointer: boolean;
+  anyCoarseNoHover: boolean;
+  maxTouchPoints: number;
+  innerWidth: number;
+  userAgent: string;
+}
+
+export function isMobileUserAgent(userAgent: string): boolean {
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+    userAgent
+  );
+}
+
+export function detectMobileFromSignals(signals: MobileDetectSignals): boolean {
+  if (signals.coarsePointer || signals.anyCoarseNoHover) {
+    return true;
+  }
+  if (isMobileUserAgent(signals.userAgent)) {
+    return true;
+  }
+  if (signals.maxTouchPoints > 0 && signals.innerWidth <= 1024) {
+    return true;
+  }
+  return false;
+}
+
+export function detectMobileDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return false;
+  }
+  const coarsePointer = Boolean(
+    window.matchMedia?.('(pointer: coarse)').matches
+  );
+  const anyCoarseNoHover = Boolean(
+    window.matchMedia?.('(any-pointer: coarse) and (hover: none)').matches
+  );
+  return detectMobileFromSignals({
+    coarsePointer,
+    anyCoarseNoHover,
+    maxTouchPoints: navigator.maxTouchPoints ?? 0,
+    innerWidth: window.innerWidth || 1440,
+    userAgent: navigator.userAgent || '',
+  });
+}
+
+export function sanitizeMobileUiMode(raw: unknown): MobileUiMode {
+  if (raw === 'on' || raw === 'off' || raw === 'auto') {
+    return raw;
+  }
+  return 'auto';
+}
+
+export function resolveMobileControlsActive(
+  mode: MobileUiMode,
+  detectedMobile: boolean,
+  observedTouchInput: boolean
+): boolean {
+  if (mode === 'on') return true;
+  if (mode === 'off') return false;
+  return detectedMobile || observedTouchInput;
+}
+

@@ -7,6 +7,7 @@ import {
   type CompactPlayerMotion,
   type MultiplayerKillEvent,
   type MultiplayerRoomSnapshot,
+  type PlayerPlatform,
   type PublicRoomSummary,
   type RoomMode,
   type RoomVisibility,
@@ -60,6 +61,7 @@ export class MultiplayerClient {
   private pingMs: number | null = null;
   private pingIntervalId: number | null = null;
   private subscribedToRooms = false;
+  private preferredPlatform: PlayerPlatform = 'desktop';
   private lastSentMotionSig = '';
   private lastSentMotionAt = 0;
   private readonly clientToken = getOrCreateTabToken();
@@ -105,7 +107,7 @@ export class MultiplayerClient {
         this.connectPromise = null;
         this.startPingLoop();
         if (this.subscribedToRooms) {
-          this.send({ type: 'subscribe_rooms' });
+          this.send({ type: 'subscribe_rooms', platform: this.preferredPlatform });
         }
         this.handlers.onConnectionChange?.(true);
         resolve();
@@ -251,15 +253,18 @@ export class MultiplayerClient {
   public async createRoom(
     name: string,
     sniperColorId?: SniperColorId,
-    visibility?: RoomVisibility
+    visibility?: RoomVisibility,
+    platform: PlayerPlatform = 'desktop'
   ): Promise<void> {
     this.subscribedToRooms = false;
+    this.preferredPlatform = platform;
     await this.ensureConnected();
     this.send({
       type: 'create_room',
       name,
       sniperColorId,
       visibility,
+      platform,
       clientToken: this.clientToken,
     });
   }
@@ -267,23 +272,27 @@ export class MultiplayerClient {
   public async joinRoom(
     code: string,
     name: string,
-    sniperColorId?: SniperColorId
+    sniperColorId?: SniperColorId,
+    platform: PlayerPlatform = 'desktop'
   ): Promise<void> {
     this.subscribedToRooms = false;
+    this.preferredPlatform = platform;
     await this.ensureConnected();
     this.send({
       type: 'join_room',
       code,
       name,
       sniperColorId,
+      platform,
       clientToken: this.clientToken,
     });
   }
 
-  public async subscribeRooms(): Promise<void> {
+  public async subscribeRooms(platform: PlayerPlatform = 'desktop'): Promise<void> {
     this.subscribedToRooms = true;
+    this.preferredPlatform = platform;
     await this.ensureConnected();
-    this.send({ type: 'subscribe_rooms' });
+    this.send({ type: 'subscribe_rooms', platform });
   }
 
   public unsubscribeRooms(): void {

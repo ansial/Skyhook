@@ -7,7 +7,11 @@ import {
 } from './components/MultiplayerModals';
 import { TitleScreen } from './components/TitleScreen';
 import { SkyhookEngine } from './game/engine';
-import { DEFAULT_CONTROL_BINDINGS, DEFAULT_SOUND_SETTINGS } from './game/controls';
+import {
+  DEFAULT_CONTROL_BINDINGS,
+  DEFAULT_SOUND_SETTINGS,
+  detectMobileDevice,
+} from './game/controls';
 import { LanguageProvider } from './game/LanguageContext';
 import { MultiplayerClient } from './game/multiplayerClient';
 import {
@@ -55,6 +59,11 @@ const INITIAL_HUD: HudSnapshot = {
   toggleSniper: false,
   showHitboxes: false,
   aimAssist: false,
+  mobileUiMode: 'auto',
+  mobileControlsActive: false,
+  devicePlatform:
+    typeof window !== 'undefined' && detectMobileDevice() ? 'mobile' : 'desktop',
+  touchAutoFire: false,
   controls: { ...DEFAULT_CONTROL_BINDINGS },
   respawnCooldown: 0,
   respawnShieldTimer: 0,
@@ -259,9 +268,10 @@ export default function App() {
   }, []);
 
   const refreshPublicRooms = useCallback(async () => {
+    const platform = hudRef.current.devicePlatform;
     setRoomsLoading(true);
     try {
-      const res = await fetch('/api/rooms');
+      const res = await fetch(`/api/rooms?platform=${encodeURIComponent(platform)}`);
       if (res.ok) {
         const data = (await res.json()) as { rooms?: PublicRoomSummary[] };
         if (Array.isArray(data.rooms)) {
@@ -273,7 +283,7 @@ export default function App() {
     } finally {
       setRoomsLoading(false);
     }
-    mpClientRef.current?.subscribeRooms().catch(() => {
+    mpClientRef.current?.subscribeRooms(platform).catch(() => {
       setRoomsLoading(false);
     });
   }, []);
@@ -287,7 +297,14 @@ export default function App() {
     }
     mpClientRef.current?.unsubscribeRooms();
     return undefined;
-  }, [hud.phase, mpModalOpen, mpRoom, invitedRoomCode, refreshPublicRooms]);
+  }, [
+    hud.phase,
+    hud.devicePlatform,
+    mpModalOpen,
+    mpRoom,
+    invitedRoomCode,
+    refreshPublicRooms,
+  ]);
 
   const handleNicknameChange = useCallback((name: string) => {
     setMpNickname(name);
@@ -305,7 +322,12 @@ export default function App() {
       setMpError(null);
       setMpConnecting(true);
       try {
-        await client.createRoom(name, hudRef.current.sniperColorId, visibility);
+        await client.createRoom(
+          name,
+          hudRef.current.sniperColorId,
+          visibility,
+          hudRef.current.devicePlatform
+        );
       } catch (err) {
         setMpConnecting(false);
         setMpError(
@@ -324,7 +346,12 @@ export default function App() {
     setMpError(null);
     setMpConnecting(true);
     try {
-      await client.joinRoom(code, name, hudRef.current.sniperColorId);
+      await client.joinRoom(
+        code,
+        name,
+        hudRef.current.sniperColorId,
+        hudRef.current.devicePlatform
+      );
     } catch (err) {
       setMpConnecting(false);
       setMpError(
@@ -352,6 +379,42 @@ export default function App() {
       engineRef.current?.returnToTitle();
     }
   }, [handleLeaveRoom]);
+
+  const handleTouchMove = useCallback((x: number, y: number) => {
+    engineRef.current?.setTouchMove(x, y);
+  }, []);
+
+  const handleTouchLookDelta = useCallback((dx: number, dy: number) => {
+    engineRef.current?.addTouchLookDelta(dx, dy);
+  }, []);
+
+  const handleTouchFire = useCallback(() => {
+    engineRef.current?.triggerTouchFire();
+  }, []);
+
+  const handleTouchScopeToggle = useCallback(() => {
+    engineRef.current?.toggleTouchScope();
+  }, []);
+
+  const handleTouchJumpGrapple = useCallback((pressed: boolean) => {
+    engineRef.current?.setTouchJumpGrapple(pressed);
+  }, []);
+
+  const handleTouchCrouchSlide = useCallback(() => {
+    engineRef.current?.triggerTouchCrouchSlide();
+  }, []);
+
+  const handleTouchReload = useCallback(() => {
+    engineRef.current?.triggerTouchReload();
+  }, []);
+
+  const handleTouchInspect = useCallback(() => {
+    engineRef.current?.triggerTouchInspect();
+  }, []);
+
+  const handleToggleTouchAutoFire = useCallback(() => {
+    engineRef.current?.setTouchAutoFire(!hudRef.current.touchAutoFire);
+  }, []);
 
   return (
     <LanguageProvider>
@@ -388,6 +451,7 @@ export default function App() {
         <MultiplayerLobbyModal
           room={mpRoom}
           localPlayerId={mpLocalPlayerId}
+          localPlatform={hud.devicePlatform}
           nickname={mpNickname}
           onNicknameChange={handleNicknameChange}
           invitedRoomCode={invitedRoomCode}
@@ -422,6 +486,15 @@ export default function App() {
           onPause={() => engineRef.current?.pauseMatch()}
           onRestart={() => engineRef.current?.startMatch()}
           onToggleMute={() => engineRef.current?.toggleMute()}
+          onTouchMove={handleTouchMove}
+          onTouchLookDelta={handleTouchLookDelta}
+          onTouchFire={handleTouchFire}
+          onTouchScopeToggle={handleTouchScopeToggle}
+          onTouchJumpGrapple={handleTouchJumpGrapple}
+          onTouchCrouchSlide={handleTouchCrouchSlide}
+          onTouchReload={handleTouchReload}
+          onTouchInspect={handleTouchInspect}
+          onToggleTouchAutoFire={handleToggleTouchAutoFire}
         />
       )}
 
@@ -446,6 +519,13 @@ export default function App() {
           aimAssist={hud.aimAssist}
           onAimAssistChange={(enabled) =>
             engineRef.current?.setAimAssist(enabled)
+          }
+          mobileUiMode={hud.mobileUiMode}
+          mobileControlsActive={hud.mobileControlsActive}
+          onMobileUiModeChange={(mode) => engineRef.current?.setMobileUiMode(mode)}
+          touchAutoFire={hud.touchAutoFire}
+          onTouchAutoFireChange={(enabled) =>
+            engineRef.current?.setTouchAutoFire(enabled)
           }
           soundSettings={hud.soundSettings}
           muted={hud.muted}

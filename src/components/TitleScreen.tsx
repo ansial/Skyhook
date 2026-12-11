@@ -15,7 +15,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-20 flex flex-col justify-between p-6 sm:p-10 md:p-14 pointer-events-none"
+      className="fixed inset-0 z-20 flex flex-col justify-between p-5 sm:p-10 md:p-14 pointer-events-none overflow-y-auto"
       style={{
         background:
           'linear-gradient(90deg, rgba(9, 14, 24, 0.84) 0%, rgba(9, 14, 24, 0.52) 34%, rgba(9, 14, 24, 0.08) 64%, rgba(9, 14, 24, 0) 100%)',

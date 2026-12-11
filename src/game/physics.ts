@@ -211,7 +211,8 @@ export function findGrappleTarget(
   aimDir: Vec3,
   grapplePoints: GrapplePoint[],
   boxes: ArenaBox[],
-  maxRange = GRAPPLE_MAX_RANGE
+  maxRange = GRAPPLE_MAX_RANGE,
+  ringMinDot = 0.965
 ): Vec3 | null {
   let bestPoint: Vec3 | null = null;
   let bestScore = -1;
@@ -225,7 +226,7 @@ export function findGrappleTarget(
     if (dist < 2.5 || dist > maxRange) continue;
 
     const dot = (dx * aimDir.x + dy * aimDir.y + dz * aimDir.z) / dist;
-    if (dot >= 0.965) {
+    if (dot >= ringMinDot) {
       // Check line of sight isn't blocked right in front of the player
       const block = raycastBoxes(eyeOrigin, { x: dx / dist, y: dy / dist, z: dz / dist }, boxes, dist - gp.radius, false);
       if (!block && dot > bestScore) {
@@ -380,12 +381,26 @@ export function stepPlayerPhysics(
   const rightX = Math.cos(player.yaw);
   const rightZ = -Math.sin(player.yaw);
 
-  const moveForward = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
-  const moveRight = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  const hasAnalog =
+    input.analogX !== undefined &&
+    input.analogY !== undefined &&
+    (Math.abs(input.analogX) > 0.01 || Math.abs(input.analogY) > 0.01);
+  const moveForward = hasAnalog
+    ? input.analogY!
+    : (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
+  const moveRight = hasAnalog
+    ? input.analogX!
+    : (input.right ? 1 : 0) - (input.left ? 1 : 0);
 
   let wishX = forwardX * moveForward + rightX * moveRight;
   let wishZ = forwardZ * moveForward + rightZ * moveRight;
   const wishLen = Math.hypot(wishX, wishZ);
+  const rawInputMag = hasAnalog ? Math.min(1, Math.hypot(moveForward, moveRight)) : 1;
+  const analogSpeedScale = !hasAnalog
+    ? 1
+    : rawInputMag >= 0.72
+      ? 1
+      : 0.35 + (rawInputMag / 0.72) * 0.65;
   if (wishLen > 0.001) {
     wishX /= wishLen;
     wishZ /= wishLen;
@@ -457,7 +472,14 @@ export function stepPlayerPhysics(
           z: player.pos.z,
         };
         const aimDir = getLookDirection(player.yaw, player.pitch);
-        const target = findGrappleTarget(eyeOrigin, aimDir, grapplePoints, boxes);
+        const target = findGrappleTarget(
+          eyeOrigin,
+          aimDir,
+          grapplePoints,
+          boxes,
+          GRAPPLE_MAX_RANGE,
+          input.grappleMinDot ?? 0.965
+        );
         if (target) {
           player.grapple.active = true;
           player.grapple.point = target;
@@ -519,7 +541,7 @@ export function stepPlayerPhysics(
 
       // Ground acceleration (reduced max speed when crouching or scoped)
       const baseMax = player.crouching ? CROUCH_MAX_SPEED : GROUND_MAX_SPEED;
-      const targetSpeed = player.scoped ? baseMax * 0.58 : baseMax;
+      const targetSpeed = (player.scoped ? baseMax * 0.58 : baseMax) * analogSpeedScale;
       const currentProj = player.vel.x * wishX + player.vel.z * wishZ;
       const addSpeed = targetSpeed - currentProj;
       if (addSpeed > 0) {

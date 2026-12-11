@@ -17,7 +17,8 @@ import {
 } from './combat.ts';
 import { createInitialPlayer, stepPlayerPhysics } from './physics.ts';
 import { SNIPER_COLOR_SCHEMES } from './types.ts';
-import type { InputState, PlayerState, SniperColorId, Vec3 } from './types.ts';
+import type { InputState, PlayerPlatform, PlayerState, SniperColorId, Vec3 } from './types.ts';
+export type { PlayerPlatform };
 
 export const MAX_ROOM_PLAYERS = 8;
 export const DUEL_KILL_LIMIT = 15;
@@ -217,6 +218,7 @@ export interface PublicRoomSummary {
   mode: RoomMode;
   status: RoomStatus;
   visibility: RoomVisibility;
+  platform: PlayerPlatform;
   hostName: string;
   playerCount: number;
   maxPlayers: number;
@@ -228,6 +230,7 @@ export interface MultiplayerRoomSnapshot {
   mode: RoomMode;
   status: RoomStatus;
   visibility: RoomVisibility;
+  platform: PlayerPlatform;
   hostId: string;
   maxPlayers: number;
   killLimit: number;
@@ -251,6 +254,7 @@ export type ClientWsMessage =
       name: string;
       sniperColorId?: SniperColorId;
       visibility?: RoomVisibility;
+      platform?: PlayerPlatform;
       clientToken?: string;
     }
   | {
@@ -258,11 +262,12 @@ export type ClientWsMessage =
       code: string;
       name: string;
       sniperColorId?: SniperColorId;
+      platform?: PlayerPlatform;
       clientToken?: string;
     }
   | { type: 'set_mode'; mode: RoomMode }
   | { type: 'set_visibility'; visibility: RoomVisibility }
-  | { type: 'subscribe_rooms' }
+  | { type: 'subscribe_rooms'; platform?: PlayerPlatform }
   | { type: 'unsubscribe_rooms' }
   | { type: 'switch_team'; team?: TeamId }
   | { type: 'toggle_ready'; ready?: boolean }
@@ -389,6 +394,10 @@ export function sanitizeRoomVisibility(raw: unknown): RoomVisibility {
   return raw === 'private' ? 'private' : 'public';
 }
 
+export function sanitizePlayerPlatform(raw: unknown): PlayerPlatform {
+  return raw === 'mobile' ? 'mobile' : 'desktop';
+}
+
 export function sanitizeClientToken(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
@@ -496,6 +505,7 @@ interface InternalRoom {
   mode: RoomMode;
   status: RoomStatus;
   visibility: RoomVisibility;
+  platform: PlayerPlatform;
   hostId: string;
   timeRemainingSec: number;
   lobbyTimeRemainingSec: number;
@@ -609,7 +619,8 @@ export class MultiplayerRoomStore {
     playerId: string,
     rawName: string,
     sniperColorId?: SniperColorId,
-    rawVisibility?: RoomVisibility
+    rawVisibility?: RoomVisibility,
+    rawPlatform?: PlayerPlatform
   ): RoomJoinedResult {
     if (this.playerToRoom.has(playerId)) {
       this.leaveRoom(playerId);
@@ -632,6 +643,7 @@ export class MultiplayerRoomStore {
       mode: '1v1',
       status: 'lobby',
       visibility: sanitizeRoomVisibility(rawVisibility),
+      platform: sanitizePlayerPlatform(rawPlatform),
       hostId: playerId,
       timeRemainingSec: DUEL_DURATION_SEC,
       lobbyTimeRemainingSec: LOBBY_IDLE_TIMEOUT_SEC,
@@ -686,10 +698,13 @@ export class MultiplayerRoomStore {
     return { ok: true, room: this.toSnapshot(room) };
   }
 
-  public listPublicRooms(): PublicRoomSummary[] {
+  public listPublicRooms(platformFilter?: PlayerPlatform): PublicRoomSummary[] {
     const list: PublicRoomSummary[] = [];
     for (const room of this.rooms.values()) {
       if (room.visibility !== 'public' || room.status === 'ended') {
+        continue;
+      }
+      if (platformFilter && room.platform !== platformFilter) {
         continue;
       }
       const host = room.players.get(room.hostId);
@@ -699,6 +714,7 @@ export class MultiplayerRoomStore {
         mode: room.mode,
         status: room.status,
         visibility: room.visibility,
+        platform: room.platform,
         hostName: host?.name ?? 'HOST',
         playerCount: room.players.size,
         maxPlayers: MAX_ROOM_PLAYERS,
@@ -720,7 +736,8 @@ export class MultiplayerRoomStore {
     rawCode: string,
     playerId: string,
     rawName: string,
-    sniperColorId?: SniperColorId
+    sniperColorId?: SniperColorId,
+    rawPlatform?: PlayerPlatform
   ): RoomJoinedResult | RoomActionError {
     const code = normalizeRoomCode(rawCode);
     if (code.length !== ROOM_CODE_LENGTH) {
@@ -737,6 +754,18 @@ export class MultiplayerRoomStore {
         ok: false,
         errorCode: 'ROOM_NOT_FOUND',
         message: `Room ${code} was not found.`,
+      };
+    }
+
+    const joiningPlatform = sanitizePlayerPlatform(rawPlatform);
+    if (joiningPlatform !== room.platform) {
+      return {
+        ok: false,
+        errorCode: 'CROSSPLAY_BLOCKED',
+        message:
+          room.platform === 'mobile'
+            ? 'Crossplay is disabled. This room is for Mobile players only.'
+            : 'Crossplay is disabled. This room is for Desktop players only.',
       };
     }
 
@@ -2146,6 +2175,7 @@ export class MultiplayerRoomStore {
       mode: room.mode,
       status: room.status,
       visibility: room.visibility,
+      platform: room.platform,
       hostId: room.hostId,
       maxPlayers: MAX_ROOM_PLAYERS,
       killLimit: modeInfo.killLimit,

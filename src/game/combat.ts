@@ -725,3 +725,42 @@ export function resolveTargetRayHit(
   };
 }
 
+export function hasClearCrosshairTarget(
+  eyeOrigin: Vec3,
+  aimDir: Vec3,
+  bots: BotEntity[],
+  boxes: ArenaBox[]
+): boolean {
+  const wallHit = raycastBoxes(eyeOrigin, aimDir, boxes, SNIPER_MAX_RANGE, false);
+  const maxCheckDist = wallHit ? wallHit.distance : SNIPER_MAX_RANGE;
+
+  for (let i = 0; i < bots.length; i++) {
+    const bot = bots[i];
+    if (!bot.alive) continue;
+
+    const headCenter: Vec3 = {
+      x: bot.pos.x,
+      y: bot.pos.y + BOT_HEAD_CENTER_Y,
+      z: bot.pos.z,
+    };
+    const headT = intersectRaySphere(eyeOrigin, aimDir, headCenter, BOT_HEAD_RADIUS);
+    if (headT !== null && headT < maxCheckDist) {
+      return true;
+    }
+
+    const bodyT = intersectRayBotCylinder(
+      eyeOrigin,
+      aimDir,
+      bot.pos,
+      BOT_BODY_RADIUS,
+      BOT_BODY_HEIGHT
+    );
+    if (bodyT !== null && bodyT < maxCheckDist) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+

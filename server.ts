@@ -5,14 +5,17 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { RawData } from 'ws';
+import { isMobileUserAgent } from './src/game/controls.ts';
 import {
   MultiplayerRoomStore,
   sanitizeClientToken,
+  sanitizePlayerPlatform,
   sanitizeSniperColorId,
 } from './src/game/multiplayerShared.ts';
 import type {
   ClientWsMessage,
   MultiplayerRoomSnapshot,
+  PlayerPlatform,
   ServerWsMessage,
 } from './src/game/multiplayerShared.ts';
 
@@ -27,6 +30,8 @@ interface ClientConnection {
   rateWindowStart: number;
   rateCount: number;
   clientToken: string | null;
+  uaIsMobile: boolean;
+  platform: PlayerPlatform;
   cleanedUp: boolean;
 }
 
@@ -37,6 +42,20 @@ const roomBrowserSubscribers = new Set<string>();
 
 const MAX_WS_BACKPRESSURE_BYTES = 65536;
 
+function resolveClientPlatform(
+  client: ClientConnection,
+  claimedPlatform?: unknown
+): PlayerPlatform {
+  if (client.uaIsMobile) {
+    client.platform = 'mobile';
+    return 'mobile';
+  }
+  if (claimedPlatform === 'mobile' || claimedPlatform === 'desktop') {
+    client.platform = claimedPlatform;
+  }
+  return client.platform;
+}
+
 function sendToClient(client: ClientConnection, message: ServerWsMessage): void {
   if (client.ws.readyState === WebSocket.OPEN) {
     client.ws.send(JSON.stringify(message));
@@ -45,10 +64,7 @@ function sendToClient(client: ClientConnection, message: ServerWsMessage): void 
 
 function broadcastPublicRooms(): void {
   if (roomBrowserSubscribers.size === 0) return;
-  const serialized = JSON.stringify({
-    type: 'rooms_list',
-    rooms: store.listPublicRooms(),
-  } satisfies ServerWsMessage);
+  const serializedByPlatform: Partial<Record<PlayerPlatform, string>> = {};
   for (const id of roomBrowserSubscribers) {
     const c = clients.get(id);
     if (
@@ -56,7 +72,15 @@ function broadcastPublicRooms(): void {
       c.ws.readyState === WebSocket.OPEN &&
       c.ws.bufferedAmount <= MAX_WS_BACKPRESSURE_BYTES
     ) {
-      c.ws.send(serialized);
+      let payload = serializedByPlatform[c.platform];
+      if (!payload) {
+        payload = JSON.stringify({
+          type: 'rooms_list',
+          rooms: store.listPublicRooms(c.platform),
+        } satisfies ServerWsMessage);
+        serializedByPlatform[c.platform] = payload;
+      }
+      c.ws.send(payload);
     }
   }
 }
@@ -162,11 +186,13 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
   switch (msg.type) {
     case 'create_room': {
       bindAndEvictClientToken(client, msg.clientToken);
+      const platform = resolveClientPlatform(client, msg.platform);
       const res = store.createRoom(
         client.id,
         msg.name,
         msg.sniperColorId,
-        msg.visibility
+        msg.visibility,
+        platform
       );
       roomBrowserSubscribers.delete(client.id);
       sendToClient(client, { type: 'welcome', playerId: res.playerId, room: res.room });
@@ -176,7 +202,14 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
 
     case 'join_room': {
       bindAndEvictClientToken(client, msg.clientToken);
-      const res = store.joinRoom(msg.code, client.id, msg.name, msg.sniperColorId);
+      const platform = resolveClientPlatform(client, msg.platform);
+      const res = store.joinRoom(
+        msg.code,
+        client.id,
+        msg.name,
+        msg.sniperColorId,
+        platform
+      );
       if (!res.ok) {
         sendToClient(client, {
           type: 'error',
@@ -223,8 +256,12 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
     }
 
     case 'subscribe_rooms': {
+      const platform = resolveClientPlatform(client, msg.platform);
       roomBrowserSubscribers.add(client.id);
-      sendToClient(client, { type: 'rooms_list', rooms: store.listPublicRooms() });
+      sendToClient(client, {
+        type: 'rooms_list',
+        rooms: store.listPublicRooms(platform),
+      });
       break;
     }
 
@@ -438,8 +475,13 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, rooms: store.getRoomCount() });
   });
 
-  app.get('/api/rooms', (_req, res) => {
-    res.json({ rooms: store.listPublicRooms() });
+  app.get('/api/rooms', (req, res) => {
+    const uaMobile = isMobileUserAgent(String(req.headers['user-agent'] ?? ''));
+    const rawPlatform = req.query.platform;
+    const platformFilter: PlayerPlatform = uaMobile
+      ? 'mobile'
+      : sanitizePlayerPlatform(rawPlatform);
+    res.json({ rooms: store.listPublicRooms(platformFilter) });
   });
 
   if (isProd) {
@@ -476,8 +518,9 @@ async function startServer(): Promise<void> {
     });
   });
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
     const id = `p_${crypto.randomBytes(6).toString('hex')}`;
+    const uaMobile = isMobileUserAgent(String(req?.headers?.['user-agent'] ?? ''));
     const client: ClientConnection = {
       id,
       ws,
@@ -485,6 +528,8 @@ async function startServer(): Promise<void> {
       rateWindowStart: Date.now(),
       rateCount: 0,
       clientToken: null,
+      uaIsMobile: uaMobile,
+      platform: uaMobile ? 'mobile' : 'desktop',
       cleanedUp: false,
     };
     clients.set(id, client);

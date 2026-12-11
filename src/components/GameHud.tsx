@@ -1,15 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pause, RotateCcw, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { Eye, Pause, RotateCcw, Trophy, Volume2, VolumeX } from 'lucide-react';
 import { formatControlCode } from '../game/controls';
 import { useLanguage } from '../game/LanguageContext';
 import { HudSnapshot } from '../game/types';
 import { LeaderboardTable } from './LeaderboardTable';
+import { MobileControlsOverlay } from './MobileControlsOverlay';
 
 interface GameHudProps {
   hud: HudSnapshot;
   onPause: () => void;
   onRestart: () => void;
   onToggleMute: () => void;
+  onTouchMove: (x: number, y: number) => void;
+  onTouchLookDelta: (dx: number, dy: number) => void;
+  onTouchFire: () => void;
+  onTouchScopeToggle: () => void;
+  onTouchJumpGrapple: (pressed: boolean) => void;
+  onTouchCrouchSlide: () => void;
+  onTouchReload: () => void;
+  onTouchInspect: () => void;
+  onToggleTouchAutoFire: () => void;
 }
 
 function formatTime(totalSeconds: number): string {
@@ -24,6 +34,15 @@ export const GameHud: React.FC<GameHudProps> = ({
   onPause,
   onRestart,
   onToggleMute,
+  onTouchMove,
+  onTouchLookDelta,
+  onTouchFire,
+  onTouchScopeToggle,
+  onTouchJumpGrapple,
+  onTouchCrouchSlide,
+  onTouchReload,
+  onTouchInspect,
+  onToggleTouchAutoFire,
 }) => {
   const { t } = useLanguage();
   const [ghostHp, setGhostHp] = useState(hud.hp);
@@ -75,8 +94,23 @@ export const GameHud: React.FC<GameHudProps> = ({
       data-toggle-sniper={hud.toggleSniper ? 'true' : 'false'}
       data-show-hitboxes={hud.showHitboxes ? 'true' : 'false'}
       data-aim-assist={hud.aimAssist ? 'true' : 'false'}
+      data-mobile-controls={hud.mobileControlsActive ? 'true' : 'false'}
       data-respawn-shield={hud.respawnShieldTimer > 0 ? 'true' : 'false'}
     >
+      {hud.mobileControlsActive && (
+        <MobileControlsOverlay
+          hud={hud}
+          isSpectator={isSpectator}
+          onMove={onTouchMove}
+          onLookDelta={onTouchLookDelta}
+          onFire={onTouchFire}
+          onScopeToggle={onTouchScopeToggle}
+          onJumpGrapple={onTouchJumpGrapple}
+          onCrouchSlide={onTouchCrouchSlide}
+          onReload={onTouchReload}
+          onToggleAutoFire={onToggleTouchAutoFire}
+        />
+      )}
       {/* Spawn-In Redeploy Sweep */}
       {hud.spawnAnimActive && (
         <div
@@ -208,7 +242,9 @@ export const GameHud: React.FC<GameHudProps> = ({
               <span className="font-mono-hud text-[10px] font-bold tracking-wider text-sky-300 hud-text-shadow">
                 {hud.grappleActive
                   ? 'TETHERED'
-                  : `${formatControlCode(hud.controls.jumpGrapple).toUpperCase()} GRAPPLE`}
+                  : hud.mobileControlsActive
+                    ? 'HOLD HOOK'
+                    : `${formatControlCode(hud.controls.jumpGrapple).toUpperCase()} GRAPPLE`}
               </span>
             </div>
           )}
@@ -431,6 +467,26 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* === TOP-RIGHT UTILITY BUTTONS === */}
       <div className="fixed top-3 right-3 sm:top-5 sm:right-6 flex items-center gap-1.5 sm:gap-2 pointer-events-auto">
+        {hud.mobileControlsActive && !isSpectator && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-mobile-inspect-button"
+            aria-label="Inspect Sniper"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onTouchInspect();
+            }}
+            className={`w-11 h-11 sm:w-10 sm:h-10 flex items-center justify-center rounded-md border transition-colors cursor-pointer ${
+              hud.inspecting
+                ? 'bg-sky-500 border-sky-300 text-slate-950'
+                : 'bg-slate-950/75 hover:bg-slate-900 border-slate-700/80 text-slate-100'
+            }`}
+          >
+            <Eye className="w-4 h-4" />
+          </button>
+        )}
+
         {isLeaderboardMode && (
           <button
             type="button"
@@ -442,7 +498,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               setLeaderboardPinned((prev) => !prev);
             }}
-            className={`w-10 h-10 flex items-center justify-center rounded-md border transition-colors cursor-pointer ${
+            className={`w-11 h-11 sm:w-10 sm:h-10 flex items-center justify-center rounded-md border transition-colors cursor-pointer ${
               leaderboardPinned || hud.scoreboardOpen
                 ? 'bg-amber-500 border-amber-300 text-slate-950'
                 : 'bg-slate-950/75 hover:bg-slate-900 border-slate-700/80 text-amber-300'
@@ -460,7 +516,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             e.currentTarget.blur();
             onToggleMute();
           }}
-          className="w-10 h-10 flex items-center justify-center rounded-md bg-slate-950/75 hover:bg-slate-900 border border-slate-700/80 text-slate-100 transition-colors cursor-pointer"
+          className="w-11 h-11 sm:w-10 sm:h-10 flex items-center justify-center rounded-md bg-slate-950/75 hover:bg-slate-900 border border-slate-700/80 text-slate-100 transition-colors cursor-pointer"
         >
           {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
         </button>
@@ -474,7 +530,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onRestart();
             }}
-            className="w-10 h-10 flex items-center justify-center rounded-md bg-slate-950/75 hover:bg-slate-900 border border-slate-700/80 text-slate-100 transition-colors cursor-pointer"
+            className="w-11 h-11 sm:w-10 sm:h-10 flex items-center justify-center rounded-md bg-slate-950/75 hover:bg-slate-900 border border-slate-700/80 text-slate-100 transition-colors cursor-pointer"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
@@ -489,7 +545,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             e.currentTarget.blur();
             onPause();
           }}
-          className="w-10 h-10 flex items-center justify-center rounded-md bg-slate-950/75 hover:bg-slate-900 border border-slate-700/80 text-slate-100 transition-colors cursor-pointer"
+          className="w-11 h-11 sm:w-10 sm:h-10 flex items-center justify-center rounded-md bg-slate-950/75 hover:bg-slate-900 border border-slate-700/80 text-slate-100 transition-colors cursor-pointer"
         >
           <Pause className="w-4 h-4" />
         </button>
@@ -603,148 +659,234 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* === BOTTOM-LEFT CLUSTER: VITALITY BAR WITH GHOST TRAIL === */}
-      {!isSpectator && (
-      <div
-        key={`hp-${hud.healSeq}`}
-        data-testid="hud-vitality-card"
-        className={`fixed bottom-3 left-3 w-40 sm:bottom-6 sm:left-6 sm:w-60 bg-slate-950/80 border border-slate-700/75 rounded-md px-2.5 py-2 sm:px-4 sm:py-3 shadow-md ${
-          hud.healSeq > 0 ? 'animate-heal-pulse' : ''
-        }`}
-      >
-        <div className="flex items-end justify-between mb-1.5 sm:mb-2">
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <svg viewBox="0 0 24 24" className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" aria-hidden="true">
-              <path
-                d="M12 2 L20 6 V12 C20 17 16.5 20.5 12 22 C7.5 20.5 4 17 4 12 V6 Z"
-                fill="#0f172a"
-                stroke="#38bdf8"
-                strokeWidth="2"
-              />
-              <path
-                d="M12 7 V16 M7.5 11.5 H16.5"
-                stroke={hud.hp <= 70 ? '#f87171' : '#38bdf8'}
-                strokeWidth="2.4"
-                strokeLinecap="round"
-              />
-            </svg>
-            <span className="text-[9px] sm:text-[11px] font-bold tracking-wider sm:tracking-widest uppercase text-slate-200">
-              {t('hud_vitality')}
-            </span>
-            {hud.respawnShieldTimer > 0 && (
-              <span
-                data-testid="respawn-shield-badge"
-                className="hidden sm:inline-block px-1.5 py-0.5 rounded-sm bg-sky-500/25 border border-sky-400/70 text-[10px] font-mono-hud font-bold text-sky-200 tracking-wider"
-              >
-                SHIELD
-              </span>
-            )}
-          </div>
-          <div className="font-display text-lg sm:text-3xl font-extrabold leading-none text-white font-mono-hud">
-            <span data-testid="hud-hp">{hud.hp}</span>
-            <span className="text-xs sm:text-base text-slate-400 font-semibold">/{hud.maxHp}</span>
-          </div>
-        </div>
-
-        <div className="h-2 sm:h-2.5 w-full bg-slate-900 border border-slate-700/80 rounded-sm overflow-hidden relative">
+      {/* === BOTTOM CLUSTERS: PUBG-STYLE CENTER DOCK ON MOBILE, CORNERS ON DESKTOP === */}
+      {!isSpectator && hud.mobileControlsActive ? (
+        <div className="fixed bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 w-[min(220px,42vw)] pointer-events-none">
+          {/* Compact PUBG-style Weapon / Ammo + Speed Strip */}
           <div
-            className="absolute inset-y-0 left-0 bg-amber-400/75 transition-all duration-300"
-            style={{ width: `${ghostPct}%` }}
-          />
-          <div
-            className="absolute inset-y-0 left-0 transition-all duration-100"
-            style={{
-              width: `${hpPct}%`,
-              backgroundColor: hud.hp <= 70 ? '#ef4444' : '#38bdf8',
-            }}
-          />
-        </div>
-      </div>
-      )}
-
-      {/* === BOTTOM-RIGHT CLUSTER: SNIPER AMMO, GRAPPLE & AIRSPEED === */}
-      {!isSpectator && (
-      <div
-        data-testid="hud-ammo-card"
-        className="fixed bottom-3 right-3 sm:bottom-6 sm:right-6 flex flex-col items-end gap-1.5 sm:gap-2 bg-slate-950/80 border border-slate-700/75 rounded-md px-2.5 py-2 sm:px-4 sm:py-3 shadow-md"
-      >
-        {/* Airspeed, Posture & Grapple status line */}
-        <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs font-mono-hud text-slate-200">
-          <span>{hud.speed} m/s</span>
-          <span aria-hidden="true" className="text-slate-500">/</span>
-          <span
-            data-testid="hud-posture-status"
-            className={
-              hud.sliding
-                ? 'text-amber-300 font-bold'
-                : hud.grappleActive
-                  ? 'text-amber-300 font-bold'
-                  : hud.crouching
-                    ? 'text-sky-300 font-bold'
-                    : hud.grounded
-                      ? 'text-slate-300'
-                      : 'text-sky-300 font-bold'
-            }
+            key={`ammo-${hud.ammoRefillSeq}`}
+            data-testid="hud-ammo-card"
+            className={`w-full flex items-center justify-between gap-2 bg-slate-950/75 border border-slate-700/75 rounded-md px-2.5 py-1.5 shadow-md ${
+              hud.ammoRefillSeq > 0 ? 'animate-ammo-pulse' : ''
+            }`}
           >
-            {hud.sliding
-              ? t('hud_sliding')
-              : hud.grappleActive
-                ? 'Grappling'
-                : hud.crouching
-                  ? t('hud_crouching')
-                  : hud.grounded
-                    ? `${formatControlCode(hud.controls.jumpGrapple)}: Jump`
-                    : `${formatControlCode(hud.controls.jumpGrapple)}: Grapple`}
-          </span>
-        </div>
+            <div className="flex flex-col leading-tight min-w-0">
+              <span
+                data-testid="hud-posture-status"
+                className={`font-mono-hud text-[9px] font-bold uppercase tracking-wider truncate ${
+                  hud.sliding
+                    ? 'text-amber-300'
+                    : hud.grappleActive
+                      ? 'text-amber-300'
+                      : hud.crouching
+                        ? 'text-sky-300'
+                        : 'text-slate-300'
+                }`}
+              >
+                {hud.sliding
+                  ? t('hud_sliding')
+                  : hud.grappleActive
+                    ? 'HOOK'
+                    : hud.crouching
+                      ? t('hud_crouching')
+                      : `${hud.speed} m/s`}
+              </span>
+              {hud.reloading && (
+                <div className="w-14 h-1 bg-slate-900 rounded-sm overflow-hidden mt-0.5">
+                  <div
+                    className="h-full bg-amber-400 transition-all duration-75"
+                    style={{ width: `${Math.round(hud.reloadProgress * 100)}%` }}
+                  />
+                </div>
+              )}
+            </div>
 
-        {/* Ammo & Pips */}
-        <div
-          key={`ammo-${hud.ammoRefillSeq}`}
-          className={`flex items-center gap-2 sm:gap-3 ${
-            hud.ammoRefillSeq > 0 ? 'animate-ammo-pulse' : ''
-          }`}
-        >
-          <div className="flex items-center gap-1">
-            {Array.from({ length: hud.maxAmmo }).map((_, idx) => {
-              const filled = idx < hud.ammo;
-              return (
-                <div
-                  key={idx}
-                  className="w-1.5 h-4 sm:w-2 sm:h-6 rounded-[2px] border transition-all duration-150"
-                  style={{
-                    backgroundColor: filled ? '#f59e0b' : 'rgba(15, 23, 42, 0.75)',
-                    borderColor: filled ? '#fef08a' : '#475569',
-                    transform: filled ? 'scaleY(1)' : 'scaleY(0.75)',
-                  }}
-                />
-              );
-            })}
+            <div className="flex items-baseline gap-1 font-mono-hud font-extrabold text-white leading-none">
+              <span data-testid="hud-ammo" className="text-lg text-amber-300">
+                {hud.ammo}
+              </span>
+              <span className="text-[11px] text-slate-400">/{hud.maxAmmo}</span>
+            </div>
           </div>
-          <div className="text-right min-w-[2.4rem] sm:min-w-[3.2rem]">
-            <div
-              className="font-display text-xl sm:text-3xl font-extrabold leading-none text-white font-mono-hud"
-              data-testid="hud-ammo"
-            >
-              {hud.ammo}
-              <span className="text-xs sm:text-base text-slate-300">/{hud.maxAmmo}</span>
+
+          {/* Center-Bottom PUBG-style Horizontal Health Bar */}
+          <div
+            key={`hp-${hud.healSeq}`}
+            data-testid="hud-vitality-card"
+            className={`w-full bg-slate-950/80 border border-slate-700/80 rounded-md px-2.5 py-1.5 shadow-md ${
+              hud.healSeq > 0 ? 'animate-heal-pulse' : ''
+            }`}
+          >
+            <div className="flex items-center justify-between text-[10px] font-mono-hud font-bold mb-1 leading-none">
+              <span className="text-slate-300 uppercase tracking-wider">
+                {hud.respawnShieldTimer > 0 ? 'SHIELD' : t('hud_vitality')}
+              </span>
+              <span className="text-white">
+                <span data-testid="hud-hp">{hud.hp}</span>
+                <span className="text-slate-400">/{hud.maxHp}</span>
+              </span>
+            </div>
+            <div className="h-2 w-full bg-slate-900 border border-slate-700/80 rounded-sm overflow-hidden relative">
+              <div
+                className="absolute inset-y-0 left-0 bg-amber-400/75 transition-all duration-300"
+                style={{ width: `${ghostPct}%` }}
+              />
+              <div
+                className="absolute inset-y-0 left-0 transition-all duration-100"
+                style={{
+                  width: `${hpPct}%`,
+                  backgroundColor: hud.hp <= 70 ? '#ef4444' : '#e2e8f0',
+                }}
+              />
             </div>
           </div>
         </div>
+      ) : (
+        <>
+          {/* === DESKTOP BOTTOM-LEFT CLUSTER: VITALITY BAR WITH GHOST TRAIL === */}
+          {!isSpectator && (
+          <div
+            key={`hp-${hud.healSeq}`}
+            data-testid="hud-vitality-card"
+            className={`fixed bottom-3 left-3 w-40 sm:bottom-6 sm:left-6 sm:w-60 bg-slate-950/80 border border-slate-700/75 rounded-md px-2.5 py-2 sm:px-4 sm:py-3 shadow-md ${
+              hud.healSeq > 0 ? 'animate-heal-pulse' : ''
+            }`}
+          >
+            <div className="flex items-end justify-between mb-1.5 sm:mb-2">
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <svg viewBox="0 0 24 24" className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" aria-hidden="true">
+                  <path
+                    d="M12 2 L20 6 V12 C20 17 16.5 20.5 12 22 C7.5 20.5 4 17 4 12 V6 Z"
+                    fill="#0f172a"
+                    stroke="#38bdf8"
+                    strokeWidth="2"
+                  />
+                  <path
+                    d="M12 7 V16 M7.5 11.5 H16.5"
+                    stroke={hud.hp <= 70 ? '#f87171' : '#38bdf8'}
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <span className="text-[9px] sm:text-[11px] font-bold tracking-wider sm:tracking-widest uppercase text-slate-200">
+                  {t('hud_vitality')}
+                </span>
+                {hud.respawnShieldTimer > 0 && (
+                  <span
+                    data-testid="respawn-shield-badge"
+                    className="hidden sm:inline-block px-1.5 py-0.5 rounded-sm bg-sky-500/25 border border-sky-400/70 text-[10px] font-mono-hud font-bold text-sky-200 tracking-wider"
+                  >
+                    SHIELD
+                  </span>
+                )}
+              </div>
+              <div className="font-display text-lg sm:text-3xl font-extrabold leading-none text-white font-mono-hud">
+                <span data-testid="hud-hp">{hud.hp}</span>
+                <span className="text-xs sm:text-base text-slate-400 font-semibold">/{hud.maxHp}</span>
+              </div>
+            </div>
 
-        {hud.reloading && (
-          <div className="w-28 sm:w-36 h-1.5 bg-slate-900 border border-slate-700/80 rounded-sm overflow-hidden">
-            <div
-              className="h-full bg-amber-400 transition-all duration-75"
-              style={{ width: `${Math.round(hud.reloadProgress * 100)}%` }}
-            />
+            <div className="h-2 sm:h-2.5 w-full bg-slate-900 border border-slate-700/80 rounded-sm overflow-hidden relative">
+              <div
+                className="absolute inset-y-0 left-0 bg-amber-400/75 transition-all duration-300"
+                style={{ width: `${ghostPct}%` }}
+              />
+              <div
+                className="absolute inset-y-0 left-0 transition-all duration-100"
+                style={{
+                  width: `${hpPct}%`,
+                  backgroundColor: hud.hp <= 70 ? '#ef4444' : '#38bdf8',
+                }}
+              />
+            </div>
           </div>
-        )}
+          )}
 
-        <div className="hidden sm:block text-[11px] text-slate-300">
-          {formatControlCode(hud.controls.crouchSlide)}: {t('hud_crouch_slide_label')} · {hud.toggleSniper ? 'Toggle' : 'Hold'} {formatControlCode(hud.controls.scope)} / RMB Scope · {formatControlCode(hud.controls.shoot)} Shoot · {formatControlCode(hud.controls.reload)} Reload · {formatControlCode(hud.controls.inspect)} Inspect
-        </div>
-      </div>
+          {/* === DESKTOP BOTTOM-RIGHT CLUSTER: SNIPER AMMO, GRAPPLE & AIRSPEED === */}
+          {!isSpectator && (
+          <div
+            data-testid="hud-ammo-card"
+            className="fixed bottom-3 right-3 sm:bottom-6 sm:right-6 flex flex-col items-end gap-1.5 sm:gap-2 bg-slate-950/80 border border-slate-700/75 rounded-md px-2.5 py-2 sm:px-4 sm:py-3 shadow-md"
+          >
+            {/* Airspeed, Posture & Grapple status line */}
+            <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs font-mono-hud text-slate-200">
+              <span>{hud.speed} m/s</span>
+              <span aria-hidden="true" className="text-slate-500">/</span>
+              <span
+                data-testid="hud-posture-status"
+                className={
+                  hud.sliding
+                    ? 'text-amber-300 font-bold'
+                    : hud.grappleActive
+                      ? 'text-amber-300 font-bold'
+                      : hud.crouching
+                        ? 'text-sky-300 font-bold'
+                        : hud.grounded
+                          ? 'text-slate-300'
+                          : 'text-sky-300 font-bold'
+                }
+              >
+                {hud.sliding
+                  ? t('hud_sliding')
+                  : hud.grappleActive
+                    ? 'Grappling'
+                    : hud.crouching
+                      ? t('hud_crouching')
+                      : hud.grounded
+                        ? `${formatControlCode(hud.controls.jumpGrapple)}: Jump`
+                        : `${formatControlCode(hud.controls.jumpGrapple)}: Grapple`}
+              </span>
+            </div>
+
+            {/* Ammo & Pips */}
+            <div
+              key={`ammo-${hud.ammoRefillSeq}`}
+              className={`flex items-center gap-2 sm:gap-3 ${
+                hud.ammoRefillSeq > 0 ? 'animate-ammo-pulse' : ''
+              }`}
+            >
+              <div className="flex items-center gap-1">
+                {Array.from({ length: hud.maxAmmo }).map((_, idx) => {
+                  const filled = idx < hud.ammo;
+                  return (
+                    <div
+                      key={idx}
+                      className="w-1.5 h-4 sm:w-2 sm:h-6 rounded-[2px] border transition-all duration-150"
+                      style={{
+                        backgroundColor: filled ? '#f59e0b' : 'rgba(15, 23, 42, 0.75)',
+                        borderColor: filled ? '#fef08a' : '#475569',
+                        transform: filled ? 'scaleY(1)' : 'scaleY(0.75)',
+                      }}
+                    />
+                  );
+                })}
+              </div>
+              <div className="text-right min-w-[2.4rem] sm:min-w-[3.2rem]">
+                <div
+                  className="font-display text-xl sm:text-3xl font-extrabold leading-none text-white font-mono-hud"
+                  data-testid="hud-ammo"
+                >
+                  {hud.ammo}
+                  <span className="text-xs sm:text-base text-slate-300">/{hud.maxAmmo}</span>
+                </div>
+              </div>
+            </div>
+
+            {hud.reloading && (
+              <div className="w-28 sm:w-36 h-1.5 bg-slate-900 border border-slate-700/80 rounded-sm overflow-hidden">
+                <div
+                  className="h-full bg-amber-400 transition-all duration-75"
+                  style={{ width: `${Math.round(hud.reloadProgress * 100)}%` }}
+                />
+              </div>
+            )}
+
+            <div className="hidden sm:block text-[11px] text-slate-300">
+              {formatControlCode(hud.controls.crouchSlide)}: {t('hud_crouch_slide_label')} · {hud.toggleSniper ? 'Toggle' : 'Hold'} {formatControlCode(hud.controls.scope)} / RMB Scope · {formatControlCode(hud.controls.shoot)} Shoot · {formatControlCode(hud.controls.reload)} Reload · {formatControlCode(hud.controls.inspect)} Inspect
+            </div>
+          </div>
+          )}
+        </>
       )}
     </div>
   );

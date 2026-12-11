@@ -26,6 +26,7 @@ import {
   MAX_ROOM_PLAYERS,
   MultiplayerRoomSnapshot,
   normalizeRoomCode,
+  PlayerPlatform,
   PublicRoomSummary,
   ROOM_MODE_INFO,
   ROOM_MODES,
@@ -46,6 +47,7 @@ function formatCountdown(seconds: number): string {
 interface MultiplayerLobbyModalProps {
   room: MultiplayerRoomSnapshot | null;
   localPlayerId: string | null;
+  localPlatform: PlayerPlatform;
   nickname: string;
   onNicknameChange: (name: string) => void;
   invitedRoomCode: string | null;
@@ -72,6 +74,7 @@ interface MultiplayerLobbyModalProps {
 export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   room,
   localPlayerId,
+  localPlatform,
   nickname,
   onNicknameChange,
   invitedRoomCode,
@@ -207,10 +210,10 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
           <div>
             <div className="text-xs font-bold tracking-widest uppercase text-sky-300 mb-1">
               {room
-                ? `${activeModeInfo.label} · Up to ${MAX_ROOM_PLAYERS} Humans`
+                ? `${activeModeInfo.label} · ${room.platform === 'mobile' ? 'Mobile Only' : 'Desktop Only'} · Crossplay Off`
                 : invitedRoomCode
-                  ? 'Invite Link · Confirm Callsign'
-                  : `Public Rooms · Invite Links · Room Codes`}
+                  ? `Invite Link · ${localPlatform === 'mobile' ? 'Mobile Pool' : 'Desktop Pool'} · Crossplay Off`
+                  : `${localPlatform === 'mobile' ? 'Mobile Pool' : 'Desktop Pool'} · Crossplay Off`}
             </div>
             <h2
               id="mp-lobby-title"
@@ -502,6 +505,10 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                           <div className="flex items-center gap-2 text-[11px] font-mono-hud text-slate-400 mt-0.5">
                             <span className="text-sky-300 font-bold">{modeLabel}</span>
                             <span>·</span>
+                            <span className="text-slate-300 uppercase">
+                              {item.platform === 'mobile' ? 'Mobile' : 'Desktop'}
+                            </span>
+                            <span>·</span>
                             <span
                               className={
                                 item.status === 'lobby'
@@ -744,8 +751,11 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                   <Clock className="w-3.5 h-3.5 shrink-0" />
                   {t('mp_lobby_expires', { time: formatCountdown(lobbyCountdownSec) })}
                 </span>
-                <span className="hidden sm:inline font-mono-hud text-[11px] text-slate-400">
-                  No Bots · Aim Assist Disabled
+                <span
+                  data-testid="mp-crossplay-badge"
+                  className="hidden sm:inline font-mono-hud text-[11px] text-slate-400"
+                >
+                  {room.platform === 'mobile' ? 'Mobile Only' : 'Desktop Only'} · Crossplay Off
                 </span>
               </div>
             </div>

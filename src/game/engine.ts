@@ -41,6 +41,7 @@ import {
   computeAimAssistStep,
   getHealth,
   getTargetHitboxDimensions,
+  hasClearCrosshairTarget,
   MAX_HEALTH,
   RESPAWN_SHIELD_DURATION,
   resolveSniperShot,
@@ -74,6 +75,8 @@ import {
   LeaderboardEntry,
   MAP_COLOR_SCHEMES,
   MapColorId,
+  MobileUiMode,
+  PlayerPlatform,
   PlayerState,
   SNIPER_COLOR_SCHEMES,
   SniperColorId,
@@ -82,9 +85,12 @@ import {
 } from './types';
 import {
   DEFAULT_CONTROL_BINDINGS,
+  detectMobileDevice,
   mouseButtonToCode,
   rebindControl,
+  resolveMobileControlsActive,
   sanitizeControlBindings,
+  sanitizeMobileUiMode,
 } from './controls';
 
 const WEAPON_INSPECT_DURATION = 4.2;
@@ -193,6 +199,19 @@ export class SkyhookEngine {
   private scopeKeyHeld = false;
   private scopeMouseHeld = false;
   private scopeToggleLatched = false;
+  private mobileUiMode: MobileUiMode = 'auto';
+  private detectedMobileDevice = false;
+  private observedTouchInput = false;
+  private mobileControlsActive = false;
+  private touchAutoFire = false;
+  private touchMoveX = 0;
+  private touchMoveY = 0;
+  private touchJumpHeld = false;
+  private touchAirGrappleArmed = false;
+  private touchCrouchLatched = false;
+  private touchSlideTriggered = false;
+  private touchScopeLatched = false;
+  private touchAutoFireCooldown = 0;
 
   private bots: BotEntity[] = [];
   private botRigs = new Map<string, BotVisualRig>();
@@ -283,6 +302,11 @@ export class SkyhookEngine {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.detectedMobileDevice = detectMobileDevice();
+    this.touchAutoFire = this.detectedMobileDevice;
+    if (this.detectedMobileDevice) {
+      this.aimAssist = true;
+    }
     try {
       const savedSens = Number(localStorage.getItem('skyhook_sensitivity'));
       if (Number.isFinite(savedSens) && savedSens >= 0.2 && savedSens <= 2.5) {
@@ -308,6 +332,14 @@ export class SkyhookEngine {
       if (savedAimAssist === 'true' || savedAimAssist === 'false') {
         this.aimAssist = savedAimAssist === 'true';
       }
+      const savedMobileUi = localStorage.getItem('skyhook_mobile_ui');
+      if (savedMobileUi) {
+        this.mobileUiMode = sanitizeMobileUiMode(savedMobileUi);
+      }
+      const savedTouchAutoFire = localStorage.getItem('skyhook_touch_autofire');
+      if (savedTouchAutoFire === 'true' || savedTouchAutoFire === 'false') {
+        this.touchAutoFire = savedTouchAutoFire === 'true';
+      }
       const savedSound = localStorage.getItem('skyhook_sound');
       if (savedSound) {
         const parsed = JSON.parse(savedSound) as Partial<SoundSettings>;
@@ -320,6 +352,12 @@ export class SkyhookEngine {
     } catch {
       // Ignore storage access errors
     }
+    this.mobileControlsActive = resolveMobileControlsActive(
+      this.mobileUiMode,
+      this.detectedMobileDevice,
+      this.observedTouchInput
+    );
+    this.input.grappleMinDot = this.mobileControlsActive ? 0.9 : undefined;
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
@@ -722,6 +760,7 @@ export class SkyhookEngine {
     this.mpLocalPlayerId = localPlayerId;
     this.mpRoom = room;
     this.mpStateSendAccum = 0;
+    this.refreshMobileControlsState();
 
     this.eliminations = 0;
     this.deaths = 0;
@@ -905,6 +944,7 @@ export class SkyhookEngine {
       this.scopeKeyHeld = false;
       this.scopeMouseHeld = false;
       this.scopeToggleLatched = false;
+      this.touchScopeLatched = false;
       this.calloutText = 'REDEPLOYED';
       this.calloutType = 'normal';
       this.calloutTimer = 1.3;
@@ -987,6 +1027,7 @@ export class SkyhookEngine {
             this.scopeKeyHeld = false;
             this.scopeMouseHeld = false;
             this.scopeToggleLatched = false;
+            this.touchScopeLatched = false;
             const wasScoped = this.player.scoped;
             this.player.scoped = false;
             if (wasScoped) {
@@ -1105,6 +1146,7 @@ export class SkyhookEngine {
     this.mpLocalPlayerId = null;
     this.mpRoom = null;
     this.mpRole = null;
+    this.refreshMobileControlsState();
     this.resetMatchEntities();
     this.setPhase('title');
     this.emitHud();
@@ -1348,6 +1390,226 @@ export class SkyhookEngine {
     this.emitHud();
   }
 
+  private getDevicePlatform(): PlayerPlatform {
+    return this.detectedMobileDevice || this.observedTouchInput
+      ? 'mobile'
+      : 'desktop';
+  }
+
+  private refreshMobileControlsState(): boolean {
+    const prevActive = this.mobileControlsActive;
+    if (this.matchMode === 'multiplayer') {
+      const poolPlatform = this.mpRoom?.platform ?? this.getDevicePlatform();
+      this.mobileControlsActive = poolPlatform === 'mobile';
+    } else {
+      this.mobileControlsActive = resolveMobileControlsActive(
+        this.mobileUiMode,
+        this.detectedMobileDevice,
+        this.observedTouchInput
+      );
+    }
+    this.input.grappleMinDot = this.mobileControlsActive ? 0.9 : undefined;
+    if (prevActive && !this.mobileControlsActive) {
+      this.touchMoveX = 0;
+      this.touchMoveY = 0;
+      this.touchJumpHeld = false;
+      this.touchAirGrappleArmed = false;
+      this.touchCrouchLatched = false;
+      this.touchSlideTriggered = false;
+      this.touchScopeLatched = false;
+      this.clearHeldInputs();
+    }
+    if (this.mobileControlsActive && document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+    return prevActive !== this.mobileControlsActive;
+  }
+
+  public setMobileUiMode(mode: MobileUiMode): void {
+    if (this.matchMode === 'multiplayer') {
+      this.emitHud();
+      return;
+    }
+    this.mobileUiMode = sanitizeMobileUiMode(mode);
+    this.refreshMobileControlsState();
+    try {
+      localStorage.setItem('skyhook_mobile_ui', this.mobileUiMode);
+    } catch {
+      // Ignore storage errors
+    }
+    this.emitHud();
+  }
+
+  public setTouchAutoFire(enabled: boolean): void {
+    this.touchAutoFire = enabled;
+    try {
+      localStorage.setItem('skyhook_touch_autofire', String(enabled));
+    } catch {
+      // Ignore storage errors
+    }
+    this.emitHud();
+  }
+
+  public setTouchMove(x: number, y: number): void {
+    if (this.phase !== 'playing') return;
+    const clampedX = Math.max(-1, Math.min(1, x));
+    const clampedY = Math.max(-1, Math.min(1, y));
+    this.touchMoveX = clampedX;
+    this.touchMoveY = clampedY;
+    if (Math.abs(clampedX) > 0.05 || Math.abs(clampedY) > 0.05) {
+      this.idleTimer = 0;
+      this.idleInspectTriggered = false;
+    }
+    this.syncDirectionalInput();
+  }
+
+  public addTouchLookDelta(dx: number, dy: number): void {
+    if (this.phase !== 'playing') return;
+    const baseSens = this.player.scoped
+      ? 0.0022
+      : this.player.grapple.active
+        ? 0.0042
+        : 0.0048;
+    let sens = baseSens * this.sensitivity;
+    if (this.aimAssist && this.matchMode === 'singleplayer') {
+      const eyeOrigin: Vec3 = {
+        x: this.player.pos.x,
+        y: this.player.pos.y + this.player.eyeHeight,
+        z: this.player.pos.z,
+      };
+      const assist = computeAimAssistStep(
+        this.player.yaw,
+        this.player.pitch,
+        this.player.scoped,
+        eyeOrigin,
+        this.getAimAssistTargets(),
+        ARENA_BOXES,
+        0.016
+      );
+      if (assist.nearTarget) {
+        sens *= 0.55;
+      }
+    }
+    if (dx !== 0 || dy !== 0) {
+      this.idleTimer = 0;
+      this.idleInspectTriggered = false;
+    }
+    this.player.yaw -= dx * sens;
+    this.player.pitch = THREE.MathUtils.clamp(
+      this.player.pitch - dy * sens,
+      -Math.PI / 2 + 0.08,
+      Math.PI / 2 - 0.08
+    );
+  }
+
+  public setTouchJumpGrapple(pressed: boolean): void {
+    if (this.phase !== 'playing') return;
+    if (this.matchMode === 'multiplayer' && this.mpRole === 'spectator') {
+      if (pressed && !this.touchJumpHeld) {
+        this.mpSpectatorIndex = (this.mpSpectatorIndex + 1) % 2;
+        this.emitHud();
+      }
+      this.touchJumpHeld = pressed;
+      return;
+    }
+    if (pressed) {
+      if (!this.touchJumpHeld) {
+        this.input.jumpJustPressed = true;
+      }
+      if (!this.player.grounded && this.player.coyoteTimer <= 0) {
+        this.touchAirGrappleArmed = true;
+      }
+      this.input.jumpHeld = true;
+      this.touchJumpHeld = true;
+      this.idleTimer = 0;
+      this.idleInspectTriggered = false;
+    } else {
+      this.touchJumpHeld = false;
+      this.touchAirGrappleArmed = false;
+      this.input.jumpHeld = this.activeInputs.has(this.controls.jumpGrapple);
+      this.input.jumpJustReleased = true;
+    }
+  }
+
+  public triggerTouchCrouchSlide(): void {
+    if (this.phase !== 'playing') return;
+    if (this.matchMode === 'multiplayer' && this.mpRole === 'spectator') return;
+    this.idleTimer = 0;
+    this.idleInspectTriggered = false;
+
+    if (this.player.sliding || this.touchCrouchLatched || this.player.crouching) {
+      this.touchCrouchLatched = false;
+      this.touchSlideTriggered = false;
+      this.input.crouchHeld = false;
+      return;
+    }
+
+    const horizSpeed = Math.hypot(this.player.vel.x, this.player.vel.z);
+    if (this.player.grounded && horizSpeed >= 7.2 && this.player.slideCooldown <= 0) {
+      this.touchCrouchLatched = true;
+      this.touchSlideTriggered = true;
+      this.input.crouchJustPressed = true;
+      this.input.crouchHeld = true;
+    } else {
+      this.touchCrouchLatched = true;
+      this.touchSlideTriggered = false;
+      this.input.crouchJustPressed = true;
+      this.input.crouchHeld = true;
+    }
+  }
+
+  public toggleTouchScope(): void {
+    if (this.phase !== 'playing') return;
+    if (this.matchMode === 'multiplayer' && this.mpRole === 'spectator') return;
+    this.cancelWeaponInspect();
+    this.idleTimer = 0;
+    this.idleInspectTriggered = false;
+    this.touchScopeLatched = !this.touchScopeLatched;
+    this.syncScopeState();
+  }
+
+  public triggerTouchFire(): void {
+    if (this.phase !== 'playing') return;
+    if (this.matchMode === 'multiplayer' && this.mpRole === 'spectator') {
+      this.mpSpectatorIndex = (this.mpSpectatorIndex + 1) % 2;
+      this.emitHud();
+      return;
+    }
+    this.cancelWeaponInspect();
+    this.idleTimer = 0;
+    this.idleInspectTriggered = false;
+    this.fireSniper();
+  }
+
+  public triggerTouchReload(): void {
+    if (this.phase !== 'playing') return;
+    if (this.matchMode === 'multiplayer' && this.mpRole === 'spectator') return;
+    this.cancelWeaponInspect();
+    this.idleTimer = 0;
+    this.idleInspectTriggered = false;
+    if (startSniperReload(this.player)) {
+      this.scopeToggleLatched = false;
+      this.touchScopeLatched = false;
+      this.sound.playReload();
+      if (this.matchMode === 'multiplayer') {
+        this.mpClient?.sendReloadStart();
+      }
+      this.syncScopeState();
+      this.emitHud();
+    }
+  }
+
+  public triggerTouchInspect(): void {
+    this.triggerWeaponInspect();
+  }
+
+  public setTouchScoreboardOpen(open: boolean): void {
+    if (this.scoreboardHeld !== open) {
+      this.scoreboardHeld = open;
+      this.emitHud();
+    }
+  }
+
   private syncBotHitboxes(): void {
     for (let i = 0; i < this.bots.length; i++) {
       const bot = this.bots[i];
@@ -1426,6 +1688,7 @@ export class SkyhookEngine {
   }
 
   public requestPointerLockSafe(): void {
+    if (this.mobileControlsActive) return;
     try {
       const p = this.renderer.domElement.requestPointerLock?.() as unknown as Promise<void> | undefined;
       if (p && typeof p.catch === 'function') {
@@ -1439,10 +1702,19 @@ export class SkyhookEngine {
   private clearHeldInputs(): void {
     this.activeInputs.clear();
     this.scoreboardHeld = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchJumpHeld = false;
+    this.touchAirGrappleArmed = false;
+    this.touchCrouchLatched = false;
+    this.touchSlideTriggered = false;
+    this.touchScopeLatched = false;
     this.input.forward = false;
     this.input.backward = false;
     this.input.left = false;
     this.input.right = false;
+    this.input.analogX = 0;
+    this.input.analogY = 0;
     this.input.jumpHeld = false;
     this.input.jumpJustPressed = false;
     this.input.jumpJustReleased = false;
@@ -1540,6 +1812,7 @@ export class SkyhookEngine {
       this.idleInspectTriggered = false;
       if (startSniperReload(this.player)) {
         this.scopeToggleLatched = false;
+        this.touchScopeLatched = false;
         this.sound.playReload();
         if (this.matchMode === 'multiplayer') {
           this.mpClient?.sendReloadStart();
@@ -1569,8 +1842,10 @@ export class SkyhookEngine {
 
   private handleInputUp(code: string): void {
     if (code === this.controls.jumpGrapple) {
-      this.input.jumpHeld = false;
-      this.input.jumpJustReleased = true;
+      this.input.jumpHeld = this.touchJumpHeld;
+      if (!this.touchJumpHeld) {
+        this.input.jumpJustReleased = true;
+      }
     }
     const isScopeInput =
       code === this.controls.scope ||
@@ -1585,7 +1860,7 @@ export class SkyhookEngine {
     }
     this.activeInputs.delete(code);
     if (this.isCrouchSlideInput(code)) {
-      let stillHeld = false;
+      let stillHeld = this.touchCrouchLatched;
       for (const activeCode of this.activeInputs) {
         if (this.isCrouchSlideInput(activeCode)) {
           stillHeld = true;
@@ -1664,6 +1939,19 @@ export class SkyhookEngine {
   };
 
   private syncDirectionalInput(): void {
+    const hasTouchMove =
+      Math.abs(this.touchMoveX) > 0.05 || Math.abs(this.touchMoveY) > 0.05;
+    if (hasTouchMove) {
+      this.input.analogX = this.touchMoveX;
+      this.input.analogY = this.touchMoveY;
+      this.input.forward = this.touchMoveY > 0.25;
+      this.input.backward = this.touchMoveY < -0.25;
+      this.input.left = this.touchMoveX < -0.25;
+      this.input.right = this.touchMoveX > 0.25;
+      return;
+    }
+    this.input.analogX = 0;
+    this.input.analogY = 0;
     this.input.forward = this.activeInputs.has(this.controls.moveForward);
     this.input.backward = this.activeInputs.has(this.controls.moveBackward);
     this.input.left = this.activeInputs.has(this.controls.moveLeft);
@@ -1741,11 +2029,29 @@ export class SkyhookEngine {
   private handlePointerLockChange = (): void => {
     const wasLocked = this.pointerLocked;
     this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
-    if (wasLocked && !this.pointerLocked && this.phase === 'playing') {
+    if (wasLocked && !this.pointerLocked && this.phase === 'playing' && !this.mobileControlsActive) {
       this.pauseMatch();
       return;
     }
     this.emitHud();
+  };
+
+  private handleGlobalPointerDown = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch' && !this.observedTouchInput) {
+      this.observedTouchInput = true;
+      this.refreshMobileControlsState();
+      this.emitHud();
+    }
+  };
+
+  private handleWindowResize = (): void => {
+    const prevDetected = this.detectedMobileDevice;
+    const nextDetected = detectMobileDevice();
+    this.detectedMobileDevice = nextDetected;
+    const changed = this.refreshMobileControlsState();
+    if (changed || prevDetected !== nextDetected) {
+      this.emitHud();
+    }
   };
 
   private handleBlur = (): void => {
@@ -1766,6 +2072,8 @@ export class SkyhookEngine {
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('mousemove', this.handleMouseMove);
     window.addEventListener('mouseup', this.handleMouseUp);
+    window.addEventListener('pointerdown', this.handleGlobalPointerDown, { passive: true });
+    window.addEventListener('resize', this.handleWindowResize);
     this.renderer.domElement.addEventListener('mousedown', this.handleMouseDown);
     this.renderer.domElement.addEventListener('contextmenu', this.handleContextMenu);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
@@ -1774,9 +2082,11 @@ export class SkyhookEngine {
   }
 
   private syncScopeState(): void {
-    const wantScope = this.toggleSniper
-      ? this.scopeToggleLatched
-      : this.scopeKeyHeld || this.scopeMouseHeld;
+    const wantScope =
+      this.touchScopeLatched ||
+      (this.toggleSniper
+        ? this.scopeToggleLatched
+        : this.scopeKeyHeld || this.scopeMouseHeld);
     const nextScoped =
       this.phase === 'playing' && wantScope && !this.player.reloading;
     if (nextScoped !== this.player.scoped) {
@@ -1968,6 +2278,7 @@ export class SkyhookEngine {
         this.scopeKeyHeld = false;
         this.scopeMouseHeld = false;
         this.scopeToggleLatched = false;
+        this.touchScopeLatched = false;
         this.player.scoped = false;
         if (wasScoped) {
           this.sound.playScopeToggle(false);
@@ -2428,6 +2739,17 @@ export class SkyhookEngine {
 
     // Step player movement + Space jump / air grapple physics
     const prevVelY = this.player.vel.y;
+    this.input.grappleMinDot = this.mobileControlsActive ? 0.9 : undefined;
+    if (
+      this.touchJumpHeld &&
+      this.touchAirGrappleArmed &&
+      !this.player.grapple.active &&
+      this.player.grapple.cooldown <= 0 &&
+      !this.player.grounded &&
+      this.player.coyoteTimer <= 0
+    ) {
+      this.input.jumpJustPressed = true;
+    }
     const physRes = stepPlayerPhysics(
       this.player,
       this.input,
@@ -2436,6 +2758,9 @@ export class SkyhookEngine {
       GRAPPLE_POINTS,
       dt
     );
+    if (physRes.grappleAttached || this.player.grounded) {
+      this.touchAirGrappleArmed = false;
+    }
     if (!this.wasGrounded && this.player.grounded) {
       if (prevVelY < -4.5) {
         this.sound.playLanding();
@@ -2450,7 +2775,19 @@ export class SkyhookEngine {
     this.input.jumpJustReleased = false;
     this.input.crouchJustPressed = false;
 
-    if (physRes.jumped) this.sound.playJump();
+    if (physRes.jumped) {
+      if (this.touchCrouchLatched) {
+        this.touchCrouchLatched = false;
+        this.touchSlideTriggered = false;
+        this.input.crouchHeld = false;
+      }
+      this.sound.playJump();
+    }
+    if (this.touchSlideTriggered && !this.player.sliding) {
+      this.touchCrouchLatched = false;
+      this.touchSlideTriggered = false;
+      this.input.crouchHeld = false;
+    }
     if (physRes.slid) {
       this.sound.playSlide();
       this.cameraShakeTrauma = Math.min(1, this.cameraShakeTrauma + 0.08);
@@ -2565,6 +2902,33 @@ export class SkyhookEngine {
           -Math.PI / 2 + 0.08,
           Math.PI / 2 - 0.08
         );
+      }
+    }
+
+    if (this.touchAutoFireCooldown > 0) {
+      this.touchAutoFireCooldown = Math.max(0, this.touchAutoFireCooldown - dt);
+    }
+    if (
+      this.mobileControlsActive &&
+      this.touchAutoFire &&
+      this.matchMode === 'singleplayer' &&
+      this.phase === 'playing' &&
+      !this.player.reloading &&
+      this.player.reloadTimer <= 0 &&
+      this.player.boltTimer <= 0 &&
+      this.player.ammo > 0 &&
+      this.inspectTimer <= 0 &&
+      this.touchAutoFireCooldown <= 0
+    ) {
+      const eyeOrigin: Vec3 = {
+        x: this.player.pos.x,
+        y: this.player.pos.y + this.player.eyeHeight,
+        z: this.player.pos.z,
+      };
+      const aimDir = getLookDirection(this.player.yaw, this.player.pitch);
+      if (hasClearCrosshairTarget(eyeOrigin, aimDir, this.bots, ARENA_BOXES)) {
+        this.touchAutoFireCooldown = 0.14;
+        this.fireSniper();
       }
     }
     this.updateCameraRig(dt);
@@ -3250,7 +3614,14 @@ export class SkyhookEngine {
     const grappleCanAttach =
       !this.player.grounded &&
       !this.player.grapple.active &&
-      findGrappleTarget(eye, dir, GRAPPLE_POINTS, ARENA_BOXES) !== null;
+      findGrappleTarget(
+        eye,
+        dir,
+        GRAPPLE_POINTS,
+        ARENA_BOXES,
+        undefined,
+        this.mobileControlsActive ? 0.9 : 0.965
+      ) !== null;
 
     const speed = Math.hypot(
       this.player.vel.x,
@@ -3403,6 +3774,10 @@ export class SkyhookEngine {
       toggleSniper: this.toggleSniper,
       showHitboxes: this.showHitboxes,
       aimAssist: this.matchMode === 'multiplayer' ? false : this.aimAssist,
+      mobileUiMode: this.mobileUiMode,
+      mobileControlsActive: this.mobileControlsActive,
+      devicePlatform: this.getDevicePlatform(),
+      touchAutoFire: this.matchMode === 'multiplayer' ? false : this.touchAutoFire,
       controls: { ...this.controls },
       respawnCooldown: Math.round(this.respawnTimer * 10) / 10,
       respawnShieldTimer: Math.round(this.respawnShieldTimer * 100) / 100,
@@ -3455,6 +3830,8 @@ export class SkyhookEngine {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('mousemove', this.handleMouseMove);
     window.removeEventListener('mouseup', this.handleMouseUp);
+    window.removeEventListener('pointerdown', this.handleGlobalPointerDown);
+    window.removeEventListener('resize', this.handleWindowResize);
     this.renderer.domElement.removeEventListener('mousedown', this.handleMouseDown);
     this.renderer.domElement.removeEventListener('contextmenu', this.handleContextMenu);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
