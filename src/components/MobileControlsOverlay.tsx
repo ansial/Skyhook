@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Settings } from 'lucide-react';
 import { HudSnapshot } from '../game/types';
 
 interface MobileControlsOverlayProps {
@@ -11,7 +12,7 @@ interface MobileControlsOverlayProps {
   onJumpGrapple: (pressed: boolean) => void;
   onCrouchSlide: () => void;
   onReload: () => void;
-  onToggleAutoFire?: () => void;
+  onOpenSettings?: () => void;
 }
 
 const JOYSTICK_MAX_RADIUS = 44;
@@ -26,7 +27,7 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
   onJumpGrapple,
   onCrouchSlide,
   onReload,
-  onToggleAutoFire,
+  onOpenSettings,
 }) => {
   const joyPadRef = useRef<HTMLDivElement | null>(null);
   const joyPointerIdRef = useRef<number | null>(null);
@@ -570,30 +571,25 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
         </svg>
       </button>
 
-      {/* 6. Singleplayer Auto-Fire Quick Toggle */}
-      {hud.matchMode === 'singleplayer' && onToggleAutoFire && (
+      {/* Top Right Dedicated Settings Button for Mobile */}
+      {onOpenSettings && (
         <button
           type="button"
-          data-testid="mobile-autofire-toggle"
-          aria-label="Toggle Auto-Fire"
-          aria-pressed={hud.touchAutoFire}
+          data-testid="mobile-settings-button"
+          aria-label="Settings Menu"
           onPointerDown={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            onToggleAutoFire();
+            onOpenSettings();
           }}
-          className={`fixed right-[86px] bottom-6 sm:right-[96px] sm:bottom-7 w-12 h-12 rounded-full pointer-events-auto touch-none flex flex-col items-center justify-center border-2 backdrop-blur-sm transition-transform duration-75 active:scale-90 ${
-            hud.touchAutoFire
-              ? 'bg-emerald-500/80 border-emerald-200 text-slate-950 shadow-[0_0_16px_rgba(16,185,129,0.5)]'
-              : 'bg-slate-950/55 border-white/35 text-slate-300'
-          }`}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenSettings();
+          }}
+          className="fixed top-3 right-3 sm:top-5 sm:right-6 w-11 h-11 sm:w-12 sm:h-12 rounded-full pointer-events-auto touch-none flex items-center justify-center bg-slate-950/80 hover:bg-slate-900 active:scale-95 border-2 border-sky-400/80 text-sky-300 shadow-[0_0_16px_rgba(56,189,248,0.35)] transition-transform duration-75 z-30 cursor-pointer"
         >
-          <span className="font-mono-hud text-[9px] font-extrabold leading-none tracking-tight">
-            AUTO
-          </span>
-          <span className="font-mono-hud text-[8px] font-bold leading-none mt-0.5">
-            {hud.touchAutoFire ? 'ON' : 'OFF'}
-          </span>
+          <Settings className="w-5 h-5 text-sky-300 animate-spin-slow" />
         </button>
       )}
     </div>

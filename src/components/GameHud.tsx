@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eye, Pause, RotateCcw, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { Eye, Pause, RotateCcw, Settings, Trophy, Volume2, VolumeX } from 'lucide-react';
 import { formatControlCode } from '../game/controls';
 import { useLanguage } from '../game/LanguageContext';
 import { HudSnapshot } from '../game/types';
@@ -19,7 +19,7 @@ interface GameHudProps {
   onTouchCrouchSlide: () => void;
   onTouchReload: () => void;
   onTouchInspect: () => void;
-  onToggleTouchAutoFire: () => void;
+  onToggleTouchAutoFire?: () => void;
 }
 
 function formatTime(totalSeconds: number): string {
@@ -108,7 +108,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           onJumpGrapple={onTouchJumpGrapple}
           onCrouchSlide={onTouchCrouchSlide}
           onReload={onTouchReload}
-          onToggleAutoFire={onToggleTouchAutoFire}
+          onOpenSettings={onPause}
         />
       )}
       {/* Spawn-In Redeploy Sweep */}
@@ -540,14 +540,20 @@ export const GameHud: React.FC<GameHudProps> = ({
           type="button"
           tabIndex={-1}
           data-testid="hud-pause-button"
-          aria-label={`Pause match (${formatControlCode(hud.controls.pause)})`}
-          onClick={(e) => {
-            e.currentTarget.blur();
+          aria-label={`Settings & Pause (${formatControlCode(hud.controls.pause)})`}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
             onPause();
           }}
-          className="w-11 h-11 sm:w-10 sm:h-10 flex items-center justify-center rounded-md bg-slate-950/75 hover:bg-slate-900 border border-slate-700/80 text-slate-100 transition-colors cursor-pointer"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onPause();
+          }}
+          className="w-11 h-11 sm:w-10 sm:h-10 flex items-center justify-center rounded-md bg-slate-950/75 hover:bg-slate-900 border border-slate-700/80 text-sky-300 hover:text-white transition-colors cursor-pointer"
         >
-          <Pause className="w-4 h-4" />
+          <Settings className="w-4 h-4" />
         </button>
       </div>
 

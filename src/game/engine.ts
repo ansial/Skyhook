@@ -204,7 +204,6 @@ export class SkyhookEngine {
   private observedTouchInput = false;
   private serverDetectedMobile = false;
   private mobileControlsActive = false;
-  private touchAutoFire = false;
   private touchMoveX = 0;
   private touchMoveY = 0;
   private touchJumpHeld = false;
@@ -212,7 +211,6 @@ export class SkyhookEngine {
   private touchCrouchLatched = false;
   private touchSlideTriggered = false;
   private touchScopeLatched = false;
-  private touchAutoFireCooldown = 0;
 
   private bots: BotEntity[] = [];
   private botRigs = new Map<string, BotVisualRig>();
@@ -304,11 +302,11 @@ export class SkyhookEngine {
     this.onHudUpdate = onHudUpdate;
     this.isSoftwareGl = detectSoftwareWebGL();
     this.detectedMobileDevice = detectMobileDevice();
-    this.touchAutoFire = this.detectedMobileDevice;
     if (this.detectedMobileDevice) {
       this.aimAssist = true;
     }
     try {
+      localStorage.removeItem('skyhook_touch_autofire');
       const savedSens = Number(localStorage.getItem('skyhook_sensitivity'));
       if (Number.isFinite(savedSens) && savedSens >= 0.2 && savedSens <= 2.5) {
         this.sensitivity = savedSens;
@@ -336,10 +334,6 @@ export class SkyhookEngine {
       const savedMobileUi = localStorage.getItem('skyhook_mobile_ui');
       if (savedMobileUi) {
         this.mobileUiMode = sanitizeMobileUiMode(savedMobileUi);
-      }
-      const savedTouchAutoFire = localStorage.getItem('skyhook_touch_autofire');
-      if (savedTouchAutoFire === 'true' || savedTouchAutoFire === 'false') {
-        this.touchAutoFire = savedTouchAutoFire === 'true';
       }
       const savedSound = localStorage.getItem('skyhook_sound');
       if (savedSound) {
@@ -1316,6 +1310,13 @@ export class SkyhookEngine {
   public pauseMatch(): void {
     if (this.phase !== 'playing') return;
     this.sound.stopInspect();
+    if (document.pointerLockElement) {
+      try {
+        document.exitPointerLock?.();
+      } catch {
+        // Ignore exit errors
+      }
+    }
     this.setPhase('paused');
     this.emitHud();
   }
@@ -1396,12 +1397,8 @@ export class SkyhookEngine {
       if (localStorage.getItem('skyhook_aim_assist') === null) {
         this.aimAssist = true;
       }
-      if (localStorage.getItem('skyhook_touch_autofire') === null) {
-        this.touchAutoFire = true;
-      }
     } catch {
       this.aimAssist = true;
-      this.touchAutoFire = true;
     }
   }
 
@@ -1463,10 +1460,9 @@ export class SkyhookEngine {
     this.emitHud();
   }
 
-  public setTouchAutoFire(enabled: boolean): void {
-    this.touchAutoFire = enabled;
+  public setTouchAutoFire(_enabled: boolean): void {
     try {
-      localStorage.setItem('skyhook_touch_autofire', String(enabled));
+      localStorage.removeItem('skyhook_touch_autofire');
     } catch {
       // Ignore storage errors
     }
@@ -2911,32 +2907,6 @@ export class SkyhookEngine {
       }
     }
 
-    if (this.touchAutoFireCooldown > 0) {
-      this.touchAutoFireCooldown = Math.max(0, this.touchAutoFireCooldown - dt);
-    }
-    if (
-      this.mobileControlsActive &&
-      this.touchAutoFire &&
-      this.matchMode === 'singleplayer' &&
-      this.phase === 'playing' &&
-      !this.player.reloading &&
-      this.player.reloadTimer <= 0 &&
-      this.player.boltTimer <= 0 &&
-      this.player.ammo > 0 &&
-      this.inspectTimer <= 0 &&
-      this.touchAutoFireCooldown <= 0
-    ) {
-      const eyeOrigin: Vec3 = {
-        x: this.player.pos.x,
-        y: this.player.pos.y + this.player.eyeHeight,
-        z: this.player.pos.z,
-      };
-      const aimDir = getLookDirection(this.player.yaw, this.player.pitch);
-      if (hasClearCrosshairTarget(eyeOrigin, aimDir, this.bots, ARENA_BOXES)) {
-        this.touchAutoFireCooldown = 0.14;
-        this.fireSniper();
-      }
-    }
     this.updateCameraRig(dt);
     this.updateGrappleCable();
 
@@ -3783,7 +3753,7 @@ export class SkyhookEngine {
       mobileUiMode: this.mobileUiMode,
       mobileControlsActive: this.mobileControlsActive,
       devicePlatform: this.getDevicePlatform(),
-      touchAutoFire: this.matchMode === 'multiplayer' ? false : this.touchAutoFire,
+      touchAutoFire: false,
       controls: { ...this.controls },
       respawnCooldown: Math.round(this.respawnTimer * 10) / 10,
       respawnShieldTimer: Math.round(this.respawnShieldTimer * 100) / 100,

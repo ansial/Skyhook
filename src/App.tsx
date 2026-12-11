@@ -136,6 +136,7 @@ export default function App() {
       return 'SKYHOOKER';
     }
   });
+  const [titleSettingsOpen, setTitleSettingsOpen] = useState(false);
 
   const hudRef = useRef(hud);
   hudRef.current = hud;
@@ -440,10 +441,6 @@ export default function App() {
     engineRef.current?.triggerTouchInspect();
   }, []);
 
-  const handleToggleTouchAutoFire = useCallback(() => {
-    engineRef.current?.setTouchAutoFire(!hudRef.current.touchAutoFire);
-  }, []);
-
   return (
     <LanguageProvider>
       <main className="relative w-full h-full overflow-hidden bg-slate-950">
@@ -472,6 +469,7 @@ export default function App() {
             setMpError(null);
             setMpModalOpen(true);
           }}
+          onOpenSettings={() => setTitleSettingsOpen(true)}
         />
       )}
 
@@ -522,13 +520,12 @@ export default function App() {
           onTouchCrouchSlide={handleTouchCrouchSlide}
           onTouchReload={handleTouchReload}
           onTouchInspect={handleTouchInspect}
-          onToggleTouchAutoFire={handleToggleTouchAutoFire}
         />
       )}
 
-      {!webglError && hud.phase === 'paused' && (
+      {!webglError && (hud.phase === 'paused' || titleSettingsOpen) && (
         <PauseModal
-          matchMode={hud.matchMode}
+          matchMode={titleSettingsOpen ? 'singleplayer' : hud.matchMode}
           sensitivity={hud.sensitivity}
           onSensitivityChange={(value) => engineRef.current?.setSensitivity(value)}
           sniperColorId={hud.sniperColorId}
@@ -551,10 +548,6 @@ export default function App() {
           mobileUiMode={hud.mobileUiMode}
           mobileControlsActive={hud.mobileControlsActive}
           onMobileUiModeChange={(mode) => engineRef.current?.setMobileUiMode(mode)}
-          touchAutoFire={hud.touchAutoFire}
-          onTouchAutoFireChange={(enabled) =>
-            engineRef.current?.setTouchAutoFire(enabled)
-          }
           soundSettings={hud.soundSettings}
           muted={hud.muted}
           onSoundSettingsChange={(partial) =>
@@ -566,9 +559,26 @@ export default function App() {
             engineRef.current?.rebindControlAction(action, code)
           }
           onResetControls={() => engineRef.current?.resetControls()}
-          onResume={() => engineRef.current?.resumeMatch()}
-          onRestart={() => engineRef.current?.startMatch()}
-          onTitle={handleReturnToTitle}
+          onResume={() => {
+            if (titleSettingsOpen) {
+              setTitleSettingsOpen(false);
+            } else {
+              engineRef.current?.resumeMatch();
+            }
+          }}
+          onRestart={() => {
+            if (titleSettingsOpen) {
+              setTitleSettingsOpen(false);
+            }
+            engineRef.current?.startMatch();
+          }}
+          onTitle={() => {
+            if (titleSettingsOpen) {
+              setTitleSettingsOpen(false);
+            } else {
+              handleReturnToTitle();
+            }
+          }}
         />
       )}
 

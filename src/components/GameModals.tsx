@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Globe } from 'lucide-react';
+import { Globe, X } from 'lucide-react';
 import { useLanguage } from '../game/LanguageContext';
 import {
   CONTROL_ACTION_LIST,
@@ -39,8 +39,8 @@ interface PauseModalProps {
   mobileUiMode: MobileUiMode;
   mobileControlsActive: boolean;
   onMobileUiModeChange: (mode: MobileUiMode) => void;
-  touchAutoFire: boolean;
-  onTouchAutoFireChange: (enabled: boolean) => void;
+  touchAutoFire?: boolean;
+  onTouchAutoFireChange?: (enabled: boolean) => void;
   soundSettings: SoundSettings;
   muted: boolean;
   onSoundSettingsChange: (partial: Partial<SoundSettings>) => void;
@@ -153,26 +153,47 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   return (
     <div
       data-testid="pause-modal"
-      className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 md:p-6"
+      className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-4 md:p-6"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="pause-title"
-        className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-lg p-6 md:p-7 shadow-2xl animate-hud-pop max-h-[92vh] overflow-y-auto"
+        className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-lg p-5 sm:p-7 shadow-2xl animate-hud-pop max-h-[92vh] overflow-y-auto touch-pan-y"
+        style={{ WebkitOverflowScrolling: 'touch' }}
       >
-        <div className="flex items-baseline justify-between gap-4 mb-4">
-          <h2
-            id="pause-title"
-            className="font-display text-4xl font-extrabold tracking-wide text-white uppercase"
+        <div className="flex items-center justify-between gap-4 mb-4">
+          <div>
+            <h2
+              id="pause-title"
+              className="font-display text-3xl sm:text-4xl font-extrabold tracking-wide text-white uppercase"
+            >
+              {matchMode === 'multiplayer' ? t('pause_settings') : t('pause_title')}
+            </h2>
+            <span className="text-xs font-mono-hud text-slate-400">
+              {matchMode === 'multiplayer'
+                ? 'Live match · Tap X or Resume to play'
+                : `Tap X or Esc / ${formatControlCode(controls.pause)} to resume`}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="pause-close-modal"
+            aria-label="Close settings"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onResume();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onResume();
+            }}
+            className="w-10 h-10 flex items-center justify-center rounded-md bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-600 text-slate-200 transition-colors cursor-pointer shrink-0"
           >
-            {matchMode === 'multiplayer' ? t('pause_settings') : t('pause_title')}
-          </h2>
-          <span className="text-xs font-mono-hud text-slate-400 whitespace-nowrap shrink-0">
-            {matchMode === 'multiplayer'
-              ? 'Live duel running · Esc to resume'
-              : `Esc / ${formatControlCode(controls.pause)} to resume`}
-          </span>
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
         {/* Navigation Buttons: Gameplay · Sound · Controls */}
@@ -186,6 +207,11 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             role="tab"
             aria-selected={activeTab === 'gameplay'}
             data-testid="pause-tab-gameplay"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setListeningAction(null);
+              setActiveTab('gameplay');
+            }}
             onClick={() => {
               setListeningAction(null);
               setActiveTab('gameplay');
@@ -204,6 +230,11 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             role="tab"
             aria-selected={activeTab === 'sound'}
             data-testid="pause-tab-sound"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setListeningAction(null);
+              setActiveTab('sound');
+            }}
             onClick={() => {
               setListeningAction(null);
               setActiveTab('sound');
@@ -222,6 +253,10 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             role="tab"
             aria-selected={activeTab === 'controls'}
             data-testid="pause-tab-controls"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setActiveTab('controls');
+            }}
             onClick={() => setActiveTab('controls')}
             className={`py-2 px-3 font-display text-base font-bold tracking-wider uppercase rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'controls'
@@ -422,49 +457,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               </div>
             </div>
 
-            {/* Touch Auto-Fire Option (Singleplayer + Mobile HUD) */}
-            {mobileControlsActive && (
-              <button
-                type="button"
-                role="switch"
-                aria-checked={matchMode === 'multiplayer' ? false : touchAutoFire}
-                disabled={matchMode === 'multiplayer'}
-                data-testid="toggle-touch-autofire-button"
-                onClick={() => {
-                  if (matchMode === 'multiplayer') return;
-                  onTouchAutoFireChange(!touchAutoFire);
-                }}
-                className={`w-full flex items-center justify-between border rounded-md px-3.5 py-2 transition-colors ${
-                  matchMode === 'multiplayer'
-                    ? 'bg-slate-950/45 border-slate-800 opacity-55 cursor-not-allowed'
-                    : 'bg-slate-950/80 hover:bg-slate-800/90 border-slate-700 cursor-pointer'
-                }`}
-              >
-                <div className="text-left">
-                  <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
-                    {t('pause_touch_autofire')}
-                  </div>
-                  <div className="text-xs font-semibold text-white">
-                    {matchMode === 'multiplayer'
-                      ? 'Disabled in Multiplayer · Manual touch fire'
-                      : touchAutoFire
-                        ? t('pause_touch_autofire_on')
-                        : t('pause_touch_autofire_off')}
-                  </div>
-                </div>
-                <span
-                  className={`px-2.5 py-0.5 rounded text-xs font-mono-hud font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
-                    matchMode === 'multiplayer'
-                      ? 'bg-slate-900 text-rose-300 border border-rose-500/40'
-                      : touchAutoFire
-                        ? 'bg-emerald-400 text-slate-950'
-                        : 'bg-slate-800 text-slate-300 border border-slate-600'
-                  }`}
-                >
-                  {matchMode === 'multiplayer' ? 'Disabled' : touchAutoFire ? 'On' : 'Off'}
-                </span>
-              </button>
-            )}
+
 
             {/* Sniper Color Option */}
             <button
@@ -771,6 +764,10 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           <button
             type="button"
             data-testid="pause-resume-button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              onResume();
+            }}
             onClick={onResume}
             className="w-full py-3 px-4 bg-amber-500 hover:bg-amber-400 text-slate-950 font-display text-xl font-bold tracking-wider uppercase rounded-md transition-colors cursor-pointer"
           >

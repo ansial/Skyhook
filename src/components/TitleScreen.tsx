@@ -1,15 +1,17 @@
 import React from 'react';
-import { Globe } from 'lucide-react';
+import { Globe, Settings } from 'lucide-react';
 import { useLanguage } from '../game/LanguageContext';
 
 interface TitleScreenProps {
   onStartSingleplayer: () => void;
   onOpenMultiplayer: () => void;
+  onOpenSettings?: () => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   onStartSingleplayer,
   onOpenMultiplayer,
+  onOpenSettings,
 }) => {
   const { lang, setLang, t, languages } = useLanguage();
 
@@ -21,7 +23,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           'linear-gradient(90deg, rgba(9, 14, 24, 0.84) 0%, rgba(9, 14, 24, 0.52) 34%, rgba(9, 14, 24, 0.08) 64%, rgba(9, 14, 24, 0) 100%)',
       }}
     >
-      {/* Top Header: Emblem on Left, Language Switcher on Right */}
+      {/* Top Header: Emblem on Left, Settings & Language Switcher on Right */}
       <div className="flex items-center justify-between w-full pointer-events-auto">
         <div className="flex items-center">
           <svg
@@ -48,12 +50,37 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </svg>
         </div>
 
-        {/* Language Options Switcher */}
-        <div
-          role="group"
-          aria-label={t('select_language')}
-          className="flex items-center gap-1 bg-slate-950/80 border border-white/20 rounded-md p-1 backdrop-blur-md shadow-lg"
-        >
+        <div className="flex items-center gap-2">
+          {onOpenSettings && (
+            <button
+              type="button"
+              data-testid="title-settings-button"
+              aria-label="Settings"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenSettings();
+              }}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenSettings();
+              }}
+              className="p-1.5 sm:px-2.5 sm:py-1.5 bg-slate-950/80 border border-white/20 rounded-md text-sky-400 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer flex items-center gap-1.5 backdrop-blur-md shadow-lg"
+            >
+              <Settings className="w-4 h-4" />
+              <span className="hidden sm:inline text-[11px] font-mono-hud font-bold uppercase tracking-wider text-slate-200">
+                {t('pause_settings')}
+              </span>
+            </button>
+          )}
+
+          {/* Language Options Switcher */}
+          <div
+            role="group"
+            aria-label={t('select_language')}
+            className="flex items-center gap-1 bg-slate-950/80 border border-white/20 rounded-md p-1 backdrop-blur-md shadow-lg"
+          >
           <Globe className="w-3.5 h-3.5 text-sky-400 mx-1 shrink-0" aria-hidden="true" />
           {languages.map((l) => (
             <button
@@ -73,6 +100,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           ))}
         </div>
       </div>
+    </div>
 
       {/* Left-Rail Command Menu */}
       <div className="w-full max-w-[330px] sm:max-w-[360px] my-auto pointer-events-auto">
