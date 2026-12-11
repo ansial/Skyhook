@@ -52,9 +52,15 @@ import {
   computeFpsValue,
   computePingMs,
   DEFAULT_MAP_COLOR_ID,
+  DEFAULT_PLAYER_COLOR_ID,
+  DEFAULT_SNIPER_COLOR_ID,
   getMapColorScheme,
+  getPlayerColorScheme,
+  getSniperColorScheme,
   InputState,
   MAP_COLOR_SCHEMES,
+  PLAYER_COLOR_SCHEMES,
+  SNIPER_COLOR_SCHEMES,
 } from './types';
 import {
   computeCategoryVolume,
@@ -423,43 +429,13 @@ test('always-on bullet magnetism catches near-misses, respects wide misses, and 
   assert.equal(blockedShot.hitBotId, null);
 });
 
-test('aim assist tracks unobstructed targets inside cone, ignores off-cone targets, and respects wall occlusion', () => {
+test('aim assist is completely removed and returns zero deltas', () => {
   const eye = { x: 0, y: 10 + PLAYER_EYE_HEIGHT, z: 25 };
-
-  // 1. Normal (unscoped) mode must never auto-aim even when target is near crosshair
-  const nearLeftBot = makeTestBot('assist-bot', -1.8, 10.4, 0);
-  const unscopedStep = computeAimAssistStep(0, 0, false, eye, [nearLeftBot], [], 0.016);
-  assert.equal(unscopedStep.nearTarget, false);
-  assert.equal(unscopedStep.yawDelta, 0);
-  assert.equal(unscopedStep.pitchDelta, 0);
-
-  // 2. Scoped mode locks onto visible enemy inside the circular scope sight
   const insideScopeBot = makeTestBot('scope-in-bot', -4.5, 10.4, 0);
   const scopedStep = computeAimAssistStep(0, 0, true, eye, [insideScopeBot], [], 0.016);
-  assert.equal(scopedStep.nearTarget, true, 'Scoped auto-aim should lock onto enemy inside scope sight');
-  assert.ok(scopedStep.yawDelta > 0, 'Should pull yaw toward target at -X');
-
-  // 3. Scoped mode ignores enemy outside the circular scope sight
-  const wideBot = makeTestBot('wide-assist-bot', 12, 10.4, 0);
-  const outsideScopeStep = computeAimAssistStep(0, 0, true, eye, [wideBot], [], 0.016);
-  assert.equal(outsideScopeStep.nearTarget, false, 'Target outside scope sight should not trigger auto-aim');
-  assert.equal(outsideScopeStep.yawDelta, 0);
-  assert.equal(outsideScopeStep.pitchDelta, 0);
-
-  // 4. Wall between player and target inside scope sight -> no auto-aim through cover
-  const wallBox = {
-    id: 'assist-cover',
-    minX: -6,
-    maxX: 2,
-    minY: 8,
-    maxY: 16,
-    minZ: 10,
-    maxZ: 12,
-    style: 'neutral' as const,
-  };
-  const blockedStep = computeAimAssistStep(0, 0, true, eye, [insideScopeBot], [wallBox], 0.016);
-  assert.equal(blockedStep.nearTarget, false);
-  assert.equal(blockedStep.yawDelta, 0);
+  assert.equal(scopedStep.nearTarget, false);
+  assert.equal(scopedStep.yawDelta, 0);
+  assert.equal(scopedStep.pitchDelta, 0);
 });
 
 test('grapple hook range is set to 60 meters', () => {
@@ -1529,6 +1505,64 @@ test('multiplayer blocks crossplay and isolates mobile and desktop room pools', 
     'mobile'
   );
   assert.equal(mobMatch.ok, true);
+});
+
+test('character colors provide all 18 colors, sniper schemes are varied, and multiplayer enforces unique character colors per room', () => {
+  const expectedNames = [
+    'Red', 'Blue', 'Green', 'Yellow', 'Orange', 'Purple',
+    'Pink', 'Cyan', 'Brown', 'White', 'Black', 'Gray',
+    'Teal', 'Magenta', 'Gold', 'Navy', 'Maroon', 'Turquoise',
+  ];
+  assert.equal(PLAYER_COLOR_SCHEMES.length, 18);
+  assert.deepEqual(
+    PLAYER_COLOR_SCHEMES.map((s) => s.name),
+    expectedNames
+  );
+  assert.equal(new Set(PLAYER_COLOR_SCHEMES.map((s) => s.id)).size, 18);
+  assert.equal(getPlayerColorScheme(DEFAULT_PLAYER_COLOR_ID).id, 'red');
+
+  assert.ok(SNIPER_COLOR_SCHEMES.length >= 10);
+  assert.equal(getSniperColorScheme(DEFAULT_SNIPER_COLOR_ID).id, 'cobalt-sky');
+  const uniqueSniperBodies = new Set(SNIPER_COLOR_SCHEMES.map((s) => s.body));
+  const uniqueSniperAccents = new Set(SNIPER_COLOR_SCHEMES.map((s) => s.accent));
+  assert.ok(uniqueSniperBodies.size >= 8, 'Sniper schemes should have varied body colors');
+  assert.ok(uniqueSniperAccents.size >= 8, 'Sniper schemes should have varied accent colors');
+
+  const store = new MultiplayerRoomStore();
+  const created = store.createRoom('p1', 'Host', 'cobalt-sky', 'public', 'desktop');
+  const host = created.room.players.find((p) => p.id === 'p1')!;
+  assert.ok(PLAYER_COLOR_SCHEMES.some((s) => s.id === host.playerColorId));
+
+  // Up to 8 players joining automatically receive 8 completely distinct colors from the start
+  for (let i = 2; i <= 8; i++) {
+    const joined = store.joinRoom(created.room.code, `p${i}`, `Player${i}`, 'solar-amber', 'desktop');
+    assert.equal(joined.ok, true);
+  }
+  const fullSnap = store.getRoomSnapshot(created.room.code)!;
+  assert.equal(fullSnap.players.length, 8);
+  const startColors = fullSnap.players.map((p) => p.playerColorId);
+  assert.equal(new Set(startColors).size, 8, 'Every player should start with a distinct color');
+
+  // Attempting to take p1's color from settings fails
+  const hostColor = fullSnap.players.find((p) => p.id === 'p1')!.playerColorId;
+  const stealAttempt = store.setPlayerCharacterColor('p2', hostColor);
+  assert.equal(stealAttempt.ok, false);
+
+  // Switching p2 to an untaken color from settings succeeds and releases p2's old color
+  const p2OldColor = fullSnap.players.find((p) => p.id === 'p2')!.playerColorId;
+  const unusedColor = PLAYER_COLOR_SCHEMES.find((s) => !startColors.includes(s.id))!.id;
+  const switchOk = store.setPlayerCharacterColor('p2', unusedColor);
+  assert.equal(switchOk.ok, true);
+  if (switchOk.ok) {
+    assert.equal(switchOk.room.players.find((p) => p.id === 'p2')?.playerColorId, unusedColor);
+  }
+
+  // Host can now switch to p2's released color
+  const takeReleased = store.setPlayerCharacterColor('p1', p2OldColor);
+  assert.equal(takeReleased.ok, true);
+  if (takeReleased.ok) {
+    assert.equal(takeReleased.room.players.find((p) => p.id === 'p1')?.playerColorId, p2OldColor);
+  }
 });
 
 

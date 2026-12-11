@@ -437,100 +437,15 @@ export interface AimAssistStep {
 }
 
 export function computeAimAssistStep(
-  playerYaw: number,
-  playerPitch: number,
-  scoped: boolean,
-  eyeOrigin: Vec3,
-  bots: BotEntity[],
-  boxes: ArenaBox[],
-  dt: number
+  _playerYaw: number,
+  _playerPitch: number,
+  _scoped: boolean,
+  _eyeOrigin: Vec3,
+  _bots: BotEntity[],
+  _boxes: ArenaBox[],
+  _dt: number
 ): AimAssistStep {
-  if (!scoped) {
-    return { yawDelta: 0, pitchDelta: 0, nearTarget: false };
-  }
-
-  const aimDir = getLookDirection(playerYaw, playerPitch);
-  // Matches the circular 2.0x scope lens aperture (~19.2 deg radius at 44 deg FOV)
-  const minDot = 0.944;
-  let bestDot = minDot;
-  let bestDir: Vec3 | null = null;
-
-  for (let i = 0; i < bots.length; i++) {
-    const bot = bots[i];
-    if (!bot.alive) continue;
-
-    const primaryY = bot.pos.y + BOT_HEAD_CENTER_Y;
-    const tx = bot.pos.x - eyeOrigin.x;
-    const ty = primaryY - eyeOrigin.y;
-    const tz = bot.pos.z - eyeOrigin.z;
-    const dist = Math.hypot(tx, ty, tz);
-    if (dist < 1.5 || dist > SNIPER_MAX_RANGE) continue;
-
-    const dx = tx / dist;
-    const dy = ty / dist;
-    const dz = tz / dist;
-    const dot = aimDir.x * dx + aimDir.y * dy + aimDir.z * dz;
-
-    if (dot >= bestDot) {
-      const wallBlock = raycastBoxes(
-        eyeOrigin,
-        { x: dx, y: dy, z: dz },
-        boxes,
-        Math.max(0.1, dist - 0.5),
-        false
-      );
-      if (!wallBlock) {
-        bestDot = dot;
-        bestDir = { x: dx, y: dy, z: dz };
-        continue;
-      }
-    }
-
-    const chestY = bot.pos.y + 1.05 * CHARACTER_SCALE;
-    const cy = chestY - eyeOrigin.y;
-    const cDist = Math.hypot(tx, cy, tz);
-    if (cDist >= 1.5 && cDist <= SNIPER_MAX_RANGE) {
-      const cdx = tx / cDist;
-      const cdy = cy / cDist;
-      const cdz = tz / cDist;
-      const cDot = aimDir.x * cdx + aimDir.y * cdy + aimDir.z * cdz;
-      if (cDot >= bestDot) {
-        const chestBlocked = raycastBoxes(
-          eyeOrigin,
-          { x: cdx, y: cdy, z: cdz },
-          boxes,
-          Math.max(0.1, cDist - 0.5),
-          false
-        );
-        if (!chestBlocked) {
-          bestDot = cDot;
-          bestDir = { x: cdx, y: cdy, z: cdz };
-        }
-      }
-    }
-  }
-
-  if (!bestDir) {
-    return { yawDelta: 0, pitchDelta: 0, nearTarget: false };
-  }
-
-  const targetYaw = Math.atan2(-bestDir.x, -bestDir.z);
-  const targetPitch = Math.asin(Math.max(-1, Math.min(1, bestDir.y)));
-  const dyaw = Math.atan2(
-    Math.sin(targetYaw - playerYaw),
-    Math.cos(targetYaw - playerYaw)
-  );
-  const dpitch = targetPitch - playerPitch;
-
-  const rate = 22.0;
-  const alpha = 1 - Math.exp(-rate * Math.max(0, dt));
-  const maxStep = 14.0 * Math.max(0, dt);
-
-  return {
-    yawDelta: Math.max(-maxStep, Math.min(maxStep, dyaw * alpha)),
-    pitchDelta: Math.max(-maxStep, Math.min(maxStep, dpitch * alpha)),
-    nearTarget: true,
-  };
+  return { yawDelta: 0, pitchDelta: 0, nearTarget: false };
 }
 
 export const BOT_AIM_MAX_RANGE = 46.0;

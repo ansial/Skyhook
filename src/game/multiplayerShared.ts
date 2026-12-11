@@ -16,8 +16,15 @@ import {
   SNIPER_RELOAD_TIME,
 } from './combat.ts';
 import { createInitialPlayer, stepPlayerPhysics } from './physics.ts';
-import { SNIPER_COLOR_SCHEMES } from './types.ts';
-import type { InputState, PlayerPlatform, PlayerState, SniperColorId, Vec3 } from './types.ts';
+import { PLAYER_COLOR_SCHEMES, SNIPER_COLOR_SCHEMES } from './types.ts';
+import type {
+  InputState,
+  PlayerColorId,
+  PlayerPlatform,
+  PlayerState,
+  SniperColorId,
+  Vec3,
+} from './types.ts';
 export type { PlayerPlatform };
 
 export const MAX_ROOM_PLAYERS = 8;
@@ -189,6 +196,7 @@ export interface MultiplayerPlayerSummary {
   alive: boolean;
   respawnTimer: number;
   respawnShieldTimer: number;
+  playerColorId: PlayerColorId;
   sniperColorId: SniperColorId;
   pos: Vec3;
   vel: Vec3;
@@ -253,6 +261,7 @@ export type ClientWsMessage =
       type: 'create_room';
       name: string;
       sniperColorId?: SniperColorId;
+      playerColorId?: PlayerColorId;
       visibility?: RoomVisibility;
       platform?: PlayerPlatform;
       clientToken?: string;
@@ -262,6 +271,7 @@ export type ClientWsMessage =
       code: string;
       name: string;
       sniperColorId?: SniperColorId;
+      playerColorId?: PlayerColorId;
       platform?: PlayerPlatform;
       clientToken?: string;
     }
@@ -275,6 +285,7 @@ export type ClientWsMessage =
   | { type: 'rematch' }
   | { type: 'leave_room' }
   | { type: 'set_color'; sniperColorId: SniperColorId }
+  | { type: 'set_player_color'; playerColorId: PlayerColorId }
   | {
       type: 'player_state';
       pos: Vec3;
@@ -383,6 +394,16 @@ export function sanitizeSniperColorId(raw: unknown): SniperColorId {
   return 'cobalt-sky';
 }
 
+export function sanitizePlayerColorId(raw: unknown): PlayerColorId {
+  if (
+    typeof raw === 'string' &&
+    PLAYER_COLOR_SCHEMES.some((s) => s.id === raw)
+  ) {
+    return raw as PlayerColorId;
+  }
+  return 'red';
+}
+
 export function sanitizeRoomMode(raw: unknown): RoomMode | null {
   if (raw === '1v1' || raw === 'tdm' || raw === 'ffa') {
     return raw;
@@ -474,6 +495,7 @@ interface InternalPlayer {
   reloading: boolean;
   reloadTimer: number;
   boltTimer: number;
+  playerColorId: PlayerColorId;
   sniperColorId: SniperColorId;
   pos: Vec3;
   vel: Vec3;
@@ -615,12 +637,24 @@ export class MultiplayerRoomStore {
     return Array.from(room.players.keys());
   }
 
+  private pickRandomAvailablePlayerColor(
+    takenColors: Set<PlayerColorId>
+  ): PlayerColorId {
+    const available = PLAYER_COLOR_SCHEMES.filter((c) => !takenColors.has(c.id));
+    if (available.length > 0) {
+      const idx = Math.floor(this.rng() * available.length) % available.length;
+      return available[idx].id;
+    }
+    return PLAYER_COLOR_SCHEMES[0].id;
+  }
+
   public createRoom(
     playerId: string,
     rawName: string,
     sniperColorId?: SniperColorId,
     rawVisibility?: RoomVisibility,
-    rawPlatform?: PlayerPlatform
+    rawPlatform?: PlayerPlatform,
+    _playerColorId?: PlayerColorId
   ): RoomJoinedResult {
     if (this.playerToRoom.has(playerId)) {
       this.leaveRoom(playerId);
@@ -628,6 +662,7 @@ export class MultiplayerRoomStore {
 
     const code = generateRoomCode(new Set(this.rooms.keys()));
     const spawn = DUEL_SPAWNS[0];
+    const assignedColor = this.pickRandomAvailablePlayerColor(new Set());
     const player = this.makePlayer(
       playerId,
       sanitizePlayerName(rawName),
@@ -635,7 +670,8 @@ export class MultiplayerRoomStore {
       null,
       0,
       spawn,
-      sanitizeSniperColorId(sniperColorId)
+      sanitizeSniperColorId(sniperColorId),
+      assignedColor
     );
 
     const room: InternalRoom = {
@@ -737,7 +773,8 @@ export class MultiplayerRoomStore {
     playerId: string,
     rawName: string,
     sniperColorId?: SniperColorId,
-    rawPlatform?: PlayerPlatform
+    rawPlatform?: PlayerPlatform,
+    playerColorId?: PlayerColorId
   ): RoomJoinedResult | RoomActionError {
     const code = normalizeRoomCode(rawCode);
     if (code.length !== ROOM_CODE_LENGTH) {
@@ -820,6 +857,12 @@ export class MultiplayerRoomStore {
       spawn = FFA_SPAWNS[slotIndex % FFA_SPAWNS.length];
     }
 
+    const takenColors = new Set<PlayerColorId>();
+    for (const existingPlayer of room.players.values()) {
+      takenColors.add(existingPlayer.playerColorId);
+    }
+    const assignedColor = this.pickRandomAvailablePlayerColor(takenColors);
+
     const player = this.makePlayer(
       playerId,
       sanitizePlayerName(rawName),
@@ -827,7 +870,8 @@ export class MultiplayerRoomStore {
       team,
       slotIndex,
       spawn,
-      sanitizeSniperColorId(sniperColorId)
+      sanitizeSniperColorId(sniperColorId),
+      assignedColor
     );
 
     room.players.set(playerId, player);
@@ -1068,6 +1112,29 @@ export class MultiplayerRoomStore {
     if (!player) return null;
     player.sniperColorId = sanitizeSniperColorId(sniperColorId);
     return this.toSnapshot(room);
+  }
+
+  public setPlayerCharacterColor(
+    playerId: string,
+    rawColorId: PlayerColorId
+  ): { ok: true; room: MultiplayerRoomSnapshot } | { ok: false; message: string } {
+    const room = this.getRoomByPlayer(playerId);
+    if (!room) return { ok: false, message: 'Not in room' };
+    const sanitizedColor = sanitizePlayerColorId(rawColorId);
+
+    for (const [otherId, p] of room.players.entries()) {
+      if (otherId !== playerId && p.playerColorId === sanitizedColor) {
+        return {
+          ok: false,
+          message: `Color ${sanitizedColor} is already taken by ${p.name}.`,
+        };
+      }
+    }
+
+    const player = room.players.get(playerId);
+    if (!player) return { ok: false, message: 'Player not found' };
+    player.playerColorId = sanitizedColor;
+    return { ok: true, room: this.toSnapshot(room) };
   }
 
   public startMatch(
@@ -2013,7 +2080,8 @@ export class MultiplayerRoomStore {
     team: TeamId | null,
     slotIndex: number,
     spawn: SpawnPoint,
-    sniperColorId: SniperColorId
+    sniperColorId: SniperColorId,
+    playerColorId: PlayerColorId = 'red'
   ): InternalPlayer {
     return {
       id,
@@ -2039,6 +2107,7 @@ export class MultiplayerRoomStore {
       reloading: false,
       reloadTimer: 0,
       boltTimer: 0,
+      playerColorId,
       sniperColorId,
       pos: { x: spawn.x, y: spawn.y, z: spawn.z },
       vel: { x: 0, y: 0, z: 0 },
@@ -2155,6 +2224,7 @@ export class MultiplayerRoomStore {
         alive: p.alive,
         respawnTimer: Math.round(p.respawnTimer * 10) / 10,
         respawnShieldTimer: Math.round(p.respawnShieldTimer * 100) / 100,
+        playerColorId: p.playerColorId,
         sniperColorId: p.sniperColorId,
         pos: { ...p.pos },
         vel: { ...p.vel },

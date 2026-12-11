@@ -10,11 +10,15 @@ import {
   ControlAction,
   ControlBindings,
   getMapColorScheme,
+  getPlayerColorScheme,
   getSniperColorScheme,
   HudSnapshot,
   MAP_COLOR_SCHEMES,
   MapColorId,
   MobileUiMode,
+  PLAYER_COLOR_SCHEMES,
+  PlayerColorId,
+  SNIPER_COLOR_SCHEMES,
   SniperColorId,
   SoundSettings,
 } from '../game/types';
@@ -25,8 +29,12 @@ interface PauseModalProps {
   matchMode?: 'singleplayer' | 'multiplayer';
   sensitivity: number;
   onSensitivityChange: (value: number) => void;
+  playerColorId: PlayerColorId;
+  takenPlayerColors?: Partial<Record<PlayerColorId, string>>;
+  onSelectPlayerColor: (id: PlayerColorId) => void;
   sniperColorId: SniperColorId;
   onCycleSniperColor: () => void;
+  onSelectSniperColor: (id: SniperColorId) => void;
   mapColorId: MapColorId;
   onCycleMapColor: () => void;
   onSelectMapColor: (id: MapColorId) => void;
@@ -57,8 +65,12 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   matchMode = 'singleplayer',
   sensitivity,
   onSensitivityChange,
+  playerColorId,
+  takenPlayerColors = {},
+  onSelectPlayerColor,
   sniperColorId,
   onCycleSniperColor,
+  onSelectSniperColor,
   mapColorId,
   onCycleMapColor,
   onSelectMapColor,
@@ -87,6 +99,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   const { lang, setLang, t, languages } = useLanguage();
   const [activeTab, setActiveTab] = useState<PauseTab>('gameplay');
   const [listeningAction, setListeningAction] = useState<ControlAction | null>(null);
+  const playerColorScheme = getPlayerColorScheme(playerColorId);
   const colorScheme = getSniperColorScheme(sniperColorId);
   const mapScheme = getMapColorScheme(mapColorId);
 
@@ -153,7 +166,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   return (
     <div
       data-testid="pause-modal"
-      className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-4 md:p-6"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-4 md:p-6"
     >
       <div
         role="dialog"
@@ -365,46 +378,58 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             </button>
 
             {/* Toggle Aim Assist Option */}
-            <button
-              type="button"
-              role="switch"
-              aria-checked={matchMode === 'multiplayer' ? false : aimAssist}
-              disabled={matchMode === 'multiplayer'}
-              data-testid="toggle-aim-assist-button"
-              onClick={() => {
-                if (matchMode === 'multiplayer') return;
-                onAimAssistChange(!aimAssist);
-              }}
-              className={`w-full flex items-center justify-between border rounded-md px-3.5 py-2 transition-colors ${
-                matchMode === 'multiplayer'
-                  ? 'bg-slate-950/45 border-slate-800 opacity-55 cursor-not-allowed'
-                  : 'bg-slate-950/80 hover:bg-slate-800/90 border-slate-700 cursor-pointer'
-              }`}
-            >
-              <div className="text-left">
-                <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
-                  {t('pause_toggle_aimassist')}
-                </div>
-                <div className="text-xs font-semibold text-white">
-                  {matchMode === 'multiplayer'
-                    ? 'Deactivated in Multiplayer · Raw mouse aim enforced'
-                    : aimAssist
-                      ? t('pause_toggle_aimassist_on')
-                      : t('pause_toggle_aimassist_off')}
-                </div>
-              </div>
-              <span
-                className={`px-2.5 py-0.5 rounded text-xs font-mono-hud font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
-                  matchMode === 'multiplayer'
-                    ? 'bg-slate-900 text-rose-300 border border-rose-500/40'
-                    : aimAssist
-                      ? 'bg-emerald-400 text-slate-950'
-                      : 'bg-slate-800 text-slate-300 border border-slate-600'
-                }`}
-              >
-                {matchMode === 'multiplayer' ? 'Disabled' : aimAssist ? 'On' : 'Off'}
-              </span>
-            </button>
+            {/* Toggle Aim Assist Option */}
+            {(() => {
+              const disabled = matchMode === 'multiplayer' && !mobileControlsActive;
+              const effectiveAimAssist = disabled ? false : aimAssist;
+              return (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={effectiveAimAssist}
+                  disabled={disabled}
+                  data-testid="toggle-aim-assist-button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (disabled) return;
+                    onAimAssistChange(!aimAssist);
+                  }}
+                  onClick={() => {
+                    if (disabled) return;
+                    onAimAssistChange(!aimAssist);
+                  }}
+                  className={`w-full flex items-center justify-between border rounded-md px-3.5 py-2 transition-colors ${
+                    disabled
+                      ? 'bg-slate-950/45 border-slate-800 opacity-55 cursor-not-allowed'
+                      : 'bg-slate-950/80 hover:bg-slate-800/90 border-slate-700 cursor-pointer'
+                  }`}
+                >
+                  <div className="text-left">
+                    <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
+                      {t('pause_toggle_aimassist')}
+                    </div>
+                    <div className="text-xs font-semibold text-white">
+                      {disabled
+                        ? 'Deactivated on PC Multiplayer · Raw mouse aim enforced'
+                        : effectiveAimAssist
+                          ? t('pause_toggle_aimassist_on')
+                          : t('pause_toggle_aimassist_off')}
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2.5 py-0.5 rounded text-xs font-mono-hud font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
+                      disabled
+                        ? 'bg-slate-900 text-rose-300 border border-rose-500/40'
+                        : effectiveAimAssist
+                          ? 'bg-emerald-400 text-slate-950'
+                          : 'bg-slate-800 text-slate-300 border border-slate-600'
+                    }`}
+                  >
+                    {disabled ? 'Disabled' : effectiveAimAssist ? 'On' : 'Off'}
+                  </span>
+                </button>
+              );
+            })()}
 
             {/* Mobile Touch UI Mode Selector */}
             <div
@@ -459,34 +484,134 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 
 
 
+            {/* Character Color Option (18 colors, unique per multiplayer room) */}
+            <div className="w-full flex flex-col gap-2.5 bg-slate-950/80 border border-slate-700 rounded-md px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-left">
+                  <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
+                    {t('pause_player_color')}
+                  </div>
+                  <div
+                    className="font-display text-lg font-bold tracking-wide text-white uppercase leading-tight flex items-center gap-2"
+                    data-testid="player-color-name"
+                  >
+                    <span>{playerColorScheme.name}</span>
+                  </div>
+                </div>
+                <span
+                  className="w-6 h-6 rounded border-2 border-white/80 shadow-sm shrink-0"
+                  style={{ backgroundColor: playerColorScheme.swatchHex }}
+                  aria-hidden="true"
+                />
+              </div>
+
+              <div
+                className="grid grid-cols-9 gap-1.5"
+                role="group"
+                aria-label={t('pause_player_color')}
+              >
+                {PLAYER_COLOR_SCHEMES.map((preset) => {
+                  const takenBy = takenPlayerColors[preset.id];
+                  const isTaken = Boolean(takenBy);
+                  const isSelected = preset.id === playerColorId;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={isTaken}
+                      data-testid={`player-color-${preset.id}`}
+                      title={
+                        isTaken
+                          ? `${preset.name} (${t('pause_player_color_taken', { player: takenBy ?? '' })})`
+                          : preset.name
+                      }
+                      aria-label={
+                        isTaken
+                          ? `${preset.name} - ${t('pause_player_color_taken', { player: takenBy ?? '' })}`
+                          : preset.name
+                      }
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        if (isTaken) return;
+                        onSelectPlayerColor(preset.id);
+                      }}
+                      className={`relative h-6 rounded-sm border flex items-center justify-center transition-transform ${
+                        isTaken
+                          ? 'border-slate-700 opacity-35 cursor-not-allowed'
+                          : isSelected
+                            ? 'border-amber-400 ring-2 ring-amber-400/75 scale-110 cursor-pointer z-10'
+                            : 'border-slate-500/80 hover:scale-105 cursor-pointer'
+                      }`}
+                      style={{ backgroundColor: preset.swatchHex }}
+                    >
+                      {isTaken && (
+                        <X className="w-3.5 h-3.5 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Sniper Color Option */}
-            <button
-              type="button"
-              data-testid="sniper-color-button"
-              onClick={onCycleSniperColor}
-              className="w-full flex items-center justify-between bg-slate-950/80 hover:bg-slate-800/90 border border-slate-700 rounded-md px-3.5 py-2 transition-colors cursor-pointer"
-            >
-              <div className="text-left">
-                <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300">
-                  {t('pause_sniper_color')}
+            <div className="w-full flex flex-col gap-2 bg-slate-950/80 border border-slate-700 rounded-md px-3.5 py-2.5">
+              <button
+                type="button"
+                data-testid="sniper-color-button"
+                onClick={onCycleSniperColor}
+                className="w-full flex items-center justify-between cursor-pointer group"
+              >
+                <div className="text-left">
+                  <div className="text-[11px] font-bold tracking-widest uppercase text-sky-300 group-hover:text-amber-300 transition-colors">
+                    {t('pause_sniper_color')}
+                  </div>
+                  <div
+                    className="font-display text-lg font-bold tracking-wide text-white uppercase leading-tight"
+                    data-testid="sniper-color-name"
+                  >
+                    {colorScheme.name}
+                  </div>
                 </div>
-                <div
-                  className="font-display text-lg font-bold tracking-wide text-white uppercase"
-                  data-testid="sniper-color-name"
-                >
-                  {colorScheme.name}
+                <div className="flex items-center gap-1.5" aria-hidden="true">
+                  {colorScheme.swatches.map((hex, idx) => (
+                    <span
+                      key={idx}
+                      className="w-5 h-5 rounded-sm border border-slate-500/70"
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
                 </div>
+              </button>
+              <div
+                className="grid grid-cols-5 sm:grid-cols-10 gap-1.5 pt-0.5"
+                role="group"
+                aria-label={t('pause_sniper_color')}
+              >
+                {SNIPER_COLOR_SCHEMES.map((preset) => {
+                  const selected = preset.id === sniperColorId;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`sniper-color-${preset.id}`}
+                      title={preset.name}
+                      aria-label={`Set sniper color to ${preset.name}`}
+                      aria-pressed={selected}
+                      onClick={() => onSelectSniperColor(preset.id)}
+                      className={`h-5 rounded-sm border flex overflow-hidden transition-transform cursor-pointer ${
+                        selected
+                          ? 'border-amber-400 ring-2 ring-amber-400/70 scale-110 z-10'
+                          : 'border-slate-600/80 hover:scale-105'
+                      }`}
+                    >
+                      <span className="flex-1 h-full" style={{ backgroundColor: preset.swatches[0] }} />
+                      <span className="flex-1 h-full" style={{ backgroundColor: preset.swatches[1] }} />
+                      <span className="flex-1 h-full" style={{ backgroundColor: preset.swatches[2] }} />
+                    </button>
+                  );
+                })}
               </div>
-              <div className="flex items-center gap-1.5" aria-hidden="true">
-                {colorScheme.swatches.map((hex, idx) => (
-                  <span
-                    key={idx}
-                    className="w-5 h-5 rounded-sm border border-slate-500/70"
-                    style={{ backgroundColor: hex }}
-                  />
-                ))}
-              </div>
-            </button>
+            </div>
 
             {/* Change Map Color Option */}
             <div className="w-full flex items-center justify-between gap-3 bg-slate-950/80 border border-slate-700 rounded-md px-3.5 py-2">

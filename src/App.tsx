@@ -22,7 +22,13 @@ import {
   PublicRoomSummary,
   RoomVisibility,
 } from './game/multiplayerShared';
-import { DEFAULT_MAP_COLOR_ID, HudSnapshot } from './game/types';
+import {
+  DEFAULT_MAP_COLOR_ID,
+  DEFAULT_PLAYER_COLOR_ID,
+  DEFAULT_SNIPER_COLOR_ID,
+  HudSnapshot,
+  PlayerColorId,
+} from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
@@ -76,7 +82,9 @@ const INITIAL_HUD: HudSnapshot = {
   lastKillerHeadshot: false,
   lastKillerAirshot: false,
   lastKillerGrapple: false,
-  sniperColorId: 'cobalt-sky',
+  playerColorId: DEFAULT_PLAYER_COLOR_ID,
+  takenPlayerColors: {},
+  sniperColorId: DEFAULT_SNIPER_COLOR_ID,
   mapColorId: DEFAULT_MAP_COLOR_ID,
   matchMode: 'singleplayer',
   multiplayerMode: '1v1',
@@ -355,7 +363,8 @@ export default function App() {
           name,
           hudRef.current.sniperColorId,
           visibility,
-          hudRef.current.devicePlatform
+          hudRef.current.devicePlatform,
+          hudRef.current.playerColorId
         );
       } catch (err) {
         setMpConnecting(false);
@@ -379,7 +388,8 @@ export default function App() {
         code,
         name,
         hudRef.current.sniperColorId,
-        hudRef.current.devicePlatform
+        hudRef.current.devicePlatform,
+        hudRef.current.playerColorId
       );
     } catch (err) {
       setMpConnecting(false);
@@ -498,6 +508,7 @@ export default function App() {
           onToggleReady={() => mpClientRef.current?.toggleReady()}
           onStartMatch={() => mpClientRef.current?.startMatch()}
           onLeaveRoom={handleLeaveRoom}
+          onOpenSettings={() => setTitleSettingsOpen(true)}
           onCloseModal={() => {
             setMpError(null);
             clearInviteFromUrl();
@@ -523,13 +534,43 @@ export default function App() {
         />
       )}
 
-      {!webglError && (hud.phase === 'paused' || titleSettingsOpen) && (
+      {!webglError && (hud.phase === 'paused' || titleSettingsOpen) && (() => {
+        const lobbyTakenColors: Partial<Record<PlayerColorId, string>> = {};
+        if (mpRoom) {
+          for (const p of mpRoom.players) {
+            if (p.id !== mpLocalPlayerId) {
+              lobbyTakenColors[p.playerColorId] = p.name;
+            }
+          }
+        }
+        const localLobbyPlayer = mpRoom?.players.find((p) => p.id === mpLocalPlayerId);
+        const effectivePlayerColorId =
+          hud.matchMode === 'multiplayer'
+            ? hud.playerColorId
+            : (localLobbyPlayer?.playerColorId ?? hud.playerColorId);
+        const effectiveTakenColors =
+          hud.matchMode === 'multiplayer' ? hud.takenPlayerColors : lobbyTakenColors;
+        const effectiveMatchMode =
+          hud.matchMode === 'multiplayer' || (titleSettingsOpen && mpRoom)
+            ? 'multiplayer'
+            : 'singleplayer';
+
+        return (
         <PauseModal
-          matchMode={titleSettingsOpen ? 'singleplayer' : hud.matchMode}
+          matchMode={titleSettingsOpen && !mpRoom ? 'singleplayer' : effectiveMatchMode}
           sensitivity={hud.sensitivity}
           onSensitivityChange={(value) => engineRef.current?.setSensitivity(value)}
+          playerColorId={effectivePlayerColorId}
+          takenPlayerColors={effectiveTakenColors}
+          onSelectPlayerColor={(id) => {
+            if (hud.matchMode !== 'multiplayer' && mpRoom && mpClientRef.current) {
+              mpClientRef.current.setPlayerColor(id);
+            }
+            engineRef.current?.setPlayerColor(id);
+          }}
           sniperColorId={hud.sniperColorId}
           onCycleSniperColor={() => engineRef.current?.cycleSniperColor()}
+          onSelectSniperColor={(id) => engineRef.current?.setSniperColor(id)}
           mapColorId={hud.mapColorId}
           onCycleMapColor={() => engineRef.current?.cycleMapColor()}
           onSelectMapColor={(id) => engineRef.current?.setMapColor(id)}
@@ -580,7 +621,8 @@ export default function App() {
             }
           }}
         />
-      )}
+        );
+      })()}
 
       {!webglError && hud.phase === 'respawn' && (
         <RespawnModal

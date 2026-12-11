@@ -9,6 +9,7 @@ import { isMobileRequestHeaders } from './src/game/controls.ts';
 import {
   MultiplayerRoomStore,
   sanitizeClientToken,
+  sanitizePlayerColorId,
   sanitizePlayerPlatform,
   sanitizeSniperColorId,
 } from './src/game/multiplayerShared.ts';
@@ -193,7 +194,8 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
         msg.name,
         msg.sniperColorId,
         msg.visibility,
-        platform
+        platform,
+        msg.playerColorId
       );
       roomBrowserSubscribers.delete(client.id);
       sendToClient(client, { type: 'welcome', playerId: res.playerId, room: res.room });
@@ -209,7 +211,8 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
         client.id,
         msg.name,
         msg.sniperColorId,
-        platform
+        platform,
+        msg.playerColorId
       );
       if (!res.ok) {
         sendToClient(client, {
@@ -306,6 +309,23 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
         sanitizeSniperColorId(msg.sniperColorId)
       );
       if (room) sendRoomSnapshot(room);
+      break;
+    }
+
+    case 'set_player_color': {
+      const res = store.setPlayerCharacterColor(
+        client.id,
+        sanitizePlayerColorId(msg.playerColorId)
+      );
+      if (!res.ok) {
+        sendToClient(client, {
+          type: 'error',
+          code: 'COLOR_TAKEN',
+          message: res.message,
+        });
+        return;
+      }
+      sendRoomSnapshot(res.room);
       break;
     }
 

@@ -147,12 +147,77 @@ export interface KillFeedEntry {
   ttl: number;
 }
 
+export type PlayerColorId =
+  | 'red'
+  | 'blue'
+  | 'green'
+  | 'yellow'
+  | 'orange'
+  | 'purple'
+  | 'pink'
+  | 'cyan'
+  | 'brown'
+  | 'white'
+  | 'black'
+  | 'gray'
+  | 'teal'
+  | 'magenta'
+  | 'gold'
+  | 'navy'
+  | 'maroon'
+  | 'turquoise';
+
+export interface PlayerColorScheme {
+  id: PlayerColorId;
+  name: string;
+  armor: number;
+  underSuit: number;
+  trim: number;
+  visor: number;
+  swatchHex: string;
+}
+
+export const PLAYER_COLOR_SCHEMES: PlayerColorScheme[] = [
+  { id: 'red', name: 'Red', armor: 0xdc2626, underSuit: 0x7f1d1d, trim: 0xf87171, visor: 0xfecaca, swatchHex: '#ef4444' },
+  { id: 'blue', name: 'Blue', armor: 0x2563eb, underSuit: 0x1e3a8a, trim: 0x60a5fa, visor: 0xbfdbfe, swatchHex: '#3b82f6' },
+  { id: 'green', name: 'Green', armor: 0x16a34a, underSuit: 0x14532d, trim: 0x4ade80, visor: 0xbbf7d0, swatchHex: '#22c55e' },
+  { id: 'yellow', name: 'Yellow', armor: 0xeab308, underSuit: 0x713f12, trim: 0xfde047, visor: 0xfef9c3, swatchHex: '#eab308' },
+  { id: 'orange', name: 'Orange', armor: 0xea580c, underSuit: 0x7c2d12, trim: 0xfb923c, visor: 0xffedd5, swatchHex: '#f97316' },
+  { id: 'purple', name: 'Purple', armor: 0x9333ea, underSuit: 0x4c1d95, trim: 0xc084fc, visor: 0xf3e8ff, swatchHex: '#a855f7' },
+  { id: 'pink', name: 'Pink', armor: 0xec4899, underSuit: 0x831843, trim: 0xf472b6, visor: 0xfce7f3, swatchHex: '#ec4899' },
+  { id: 'cyan', name: 'Cyan', armor: 0x06b6d4, underSuit: 0x164e63, trim: 0x22d3ee, visor: 0xcffafe, swatchHex: '#06b6d4' },
+  { id: 'brown', name: 'Brown', armor: 0x78350f, underSuit: 0x451a03, trim: 0xb45309, visor: 0xfde68a, swatchHex: '#92400e' },
+  { id: 'white', name: 'White', armor: 0xf1f5f9, underSuit: 0x94a3b8, trim: 0xffffff, visor: 0x38bdf8, swatchHex: '#ffffff' },
+  { id: 'black', name: 'Black', armor: 0x111113, underSuit: 0x09090b, trim: 0x52525b, visor: 0xe4e4e7, swatchHex: '#18181b' },
+  { id: 'gray', name: 'Gray', armor: 0x6b7280, underSuit: 0x374151, trim: 0x9ca3af, visor: 0xf3f4f6, swatchHex: '#6b7280' },
+  { id: 'teal', name: 'Teal', armor: 0x0d9488, underSuit: 0x134e4a, trim: 0x2dd4bf, visor: 0xccfbf1, swatchHex: '#0d9488' },
+  { id: 'magenta', name: 'Magenta', armor: 0xc026d3, underSuit: 0x701a75, trim: 0xe879f9, visor: 0xfaf5ff, swatchHex: '#d946ef' },
+  { id: 'gold', name: 'Gold', armor: 0xd97706, underSuit: 0x78350f, trim: 0xfbbf24, visor: 0xfef3c7, swatchHex: '#f59e0b' },
+  { id: 'navy', name: 'Navy', armor: 0x1e3a8a, underSuit: 0x0f172a, trim: 0x3b82f6, visor: 0x93c5fd, swatchHex: '#1e3a8a' },
+  { id: 'maroon', name: 'Maroon', armor: 0x881337, underSuit: 0x4c0519, trim: 0xe11d48, visor: 0xfda4af, swatchHex: '#881337' },
+  { id: 'turquoise', name: 'Turquoise', armor: 0x14b8a6, underSuit: 0x115e59, trim: 0x5eead4, visor: 0xf0fdfa, swatchHex: '#2dd4bf' },
+];
+
+export const DEFAULT_PLAYER_COLOR_ID: PlayerColorId = 'red';
+
+export function getPlayerColorScheme(id: PlayerColorId): PlayerColorScheme {
+  return (
+    PLAYER_COLOR_SCHEMES.find((scheme) => scheme.id === id) ??
+    PLAYER_COLOR_SCHEMES[0]
+  );
+}
+
 export type SniperColorId =
   | 'cobalt-sky'
   | 'solar-amber'
   | 'crimson-carbon'
   | 'jade-strike'
-  | 'arctic-ivory';
+  | 'arctic-ivory'
+  | 'royal-violet'
+  | 'obsidian-gold'
+  | 'cyber-teal'
+  | 'sunset-blaze'
+  | 'titanium-rose';
 
 export interface SniperColorScheme {
   id: SniperColorId;
@@ -182,47 +247,104 @@ export const SNIPER_COLOR_SCHEMES: SniperColorScheme[] = [
     id: 'solar-amber',
     name: 'Solar Amber',
     body: 0x27201a,
-    metal: 0x44403c,
+    metal: 0x57534e,
     accent: 0xf59e0b,
     emissive: 0xd97706,
     lens: 0xfde047,
     tracer: 0xfbbf24,
-    swatches: ['#27201a', '#44403c', '#f59e0b'],
+    swatches: ['#27201a', '#57534e', '#f59e0b'],
   },
   {
     id: 'crimson-carbon',
     name: 'Crimson Carbon',
     body: 0x18181b,
-    metal: 0x3f3f46,
+    metal: 0x52525b,
     accent: 0xf43f5e,
     emissive: 0xe11d48,
     lens: 0xfda4af,
     tracer: 0xfb7185,
-    swatches: ['#18181b', '#3f3f46', '#f43f5e'],
+    swatches: ['#18181b', '#52525b', '#f43f5e'],
   },
   {
     id: 'jade-strike',
     name: 'Jade Strike',
-    body: 0x0f241f,
-    metal: 0x1e3a34,
-    accent: 0x10b981,
-    emissive: 0x059669,
-    lens: 0x6ee7b7,
+    body: 0x064e3b,
+    metal: 0x0f766e,
+    accent: 0x34d399,
+    emissive: 0x10b981,
+    lens: 0xa7f3d0,
     tracer: 0x34d399,
-    swatches: ['#0f241f', '#1e3a34', '#10b981'],
+    swatches: ['#064e3b', '#0f766e', '#34d399'],
   },
   {
     id: 'arctic-ivory',
     name: 'Arctic Ivory',
     body: 0xe2e8f0,
-    metal: 0x64748b,
+    metal: 0x94a3b8,
     accent: 0x2563eb,
     emissive: 0x1d4ed8,
     lens: 0x60a5fa,
     tracer: 0x60a5fa,
-    swatches: ['#e2e8f0', '#64748b', '#2563eb'],
+    swatches: ['#e2e8f0', '#94a3b8', '#2563eb'],
+  },
+  {
+    id: 'royal-violet',
+    name: 'Royal Violet',
+    body: 0x3b0764,
+    metal: 0x581c87,
+    accent: 0xc084fc,
+    emissive: 0xa855f7,
+    lens: 0xf3e8ff,
+    tracer: 0xc084fc,
+    swatches: ['#3b0764', '#581c87', '#c084fc'],
+  },
+  {
+    id: 'obsidian-gold',
+    name: 'Obsidian Gold',
+    body: 0x09090b,
+    metal: 0x27272a,
+    accent: 0xfacc15,
+    emissive: 0xeab308,
+    lens: 0xfef08a,
+    tracer: 0xfacc15,
+    swatches: ['#09090b', '#27272a', '#facc15'],
+  },
+  {
+    id: 'cyber-teal',
+    name: 'Cyber Teal',
+    body: 0x134e4a,
+    metal: 0x115e59,
+    accent: 0x2dd4bf,
+    emissive: 0x14b8a6,
+    lens: 0x99f6e4,
+    tracer: 0x2dd4bf,
+    swatches: ['#134e4a', '#115e59', '#2dd4bf'],
+  },
+  {
+    id: 'sunset-blaze',
+    name: 'Sunset Blaze',
+    body: 0x7c2d12,
+    metal: 0x9a3412,
+    accent: 0xfb923c,
+    emissive: 0xf97316,
+    lens: 0xffedd5,
+    tracer: 0xfb923c,
+    swatches: ['#7c2d12', '#9a3412', '#fb923c'],
+  },
+  {
+    id: 'titanium-rose',
+    name: 'Titanium Rose',
+    body: 0xcbd5e1,
+    metal: 0x64748b,
+    accent: 0xec4899,
+    emissive: 0xdb2777,
+    lens: 0xfbcfe8,
+    tracer: 0xf472b6,
+    swatches: ['#cbd5e1', '#64748b', '#ec4899'],
   },
 ];
+
+export const DEFAULT_SNIPER_COLOR_ID: SniperColorId = 'cobalt-sky';
 
 export function getSniperColorScheme(id: SniperColorId): SniperColorScheme {
   return (
@@ -526,6 +648,8 @@ export interface HudSnapshot {
   lastKillerHeadshot: boolean;
   lastKillerAirshot: boolean;
   lastKillerGrapple: boolean;
+  playerColorId: PlayerColorId;
+  takenPlayerColors: Partial<Record<PlayerColorId, string>>;
   sniperColorId: SniperColorId;
   mapColorId: MapColorId;
   matchMode: 'singleplayer' | 'multiplayer';

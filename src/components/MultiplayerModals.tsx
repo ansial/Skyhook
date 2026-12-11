@@ -12,6 +12,7 @@ import {
   Link2,
   Lock,
   RefreshCw,
+  Settings,
   Shield,
   Swords,
   Users,
@@ -34,7 +35,7 @@ import {
   RoomVisibility,
   TeamId,
 } from '../game/multiplayerShared';
-import { getSniperColorScheme, HudSnapshot } from '../game/types';
+import { getPlayerColorScheme, HudSnapshot } from '../game/types';
 import { LeaderboardTable } from './LeaderboardTable';
 
 function formatCountdown(seconds: number): string {
@@ -69,6 +70,7 @@ interface MultiplayerLobbyModalProps {
   onStartMatch: () => void;
   onLeaveRoom: () => void;
   onCloseModal: () => void;
+  onOpenSettings?: () => void;
 }
 
 export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
@@ -96,6 +98,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   onStartMatch,
   onLeaveRoom,
   onCloseModal,
+  onOpenSettings,
 }) => {
   const { t } = useLanguage();
   const [joinCode, setJoinCode] = useState('');
@@ -651,6 +654,19 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                   </span>
                 )}
 
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    data-testid="mp-lobby-settings-button"
+                    onClick={onOpenSettings}
+                    className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-display font-bold tracking-wider uppercase text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer"
+                    title={t('title_settings')}
+                  >
+                    <Settings className="w-3.5 h-3.5 text-amber-300" />
+                    <span className="hidden sm:inline">{t('title_settings')}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   data-testid="mp-gamemodes-button"
@@ -766,7 +782,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {[0, 1].map((slot) => {
                     const p = duelists.find((d) => d.slotIndex === slot);
-                    const scheme = p ? getSniperColorScheme(p.sniperColorId) : null;
+                    const charColor = p ? getPlayerColorScheme(p.playerColorId) : null;
                     return (
                       <div
                         key={slot}
@@ -807,11 +823,11 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                                 {p.id === localPlayerId ? ' (You)' : ''}
                               </span>
                             </div>
-                            {scheme && (
+                            {charColor && (
                               <span
-                                className="w-3 h-3 rounded-sm border border-slate-500 shrink-0"
-                                style={{ backgroundColor: scheme.swatches[2] }}
-                                title={scheme.name}
+                                className="w-3.5 h-3.5 rounded-sm border border-white/60 shrink-0"
+                                style={{ backgroundColor: charColor.swatchHex }}
+                                title={charColor.name}
                               />
                             )}
                           </div>
@@ -879,12 +895,19 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                               No players assigned
                             </div>
                           ) : (
-                            list.map((p) => (
+                            list.map((p) => {
+                              const charColor = getPlayerColorScheme(p.playerColorId);
+                              return (
                               <div
                                 key={p.id}
                                 className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-900/90 border border-slate-800 text-xs font-mono-hud"
                               >
                                 <span className="flex items-center gap-1.5 text-white truncate">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-sm border border-white/60 shrink-0"
+                                    style={{ backgroundColor: charColor.swatchHex }}
+                                    title={charColor.name}
+                                  />
                                   {p.isHost && (
                                     <Crown className="w-3 h-3 text-amber-400 shrink-0" />
                                   )}
@@ -899,7 +922,8 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                                   {p.ready ? 'READY' : 'WAIT'}
                                 </span>
                               </div>
-                            ))
+                              );
+                            })
                           )}
                         </div>
                       </div>
@@ -924,12 +948,19 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 data-testid="ffa-player-list"
                 className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto"
               >
-                {room.players.map((p, idx) => (
+                {room.players.map((p, idx) => {
+                  const charColor = getPlayerColorScheme(p.playerColorId);
+                  return (
                   <div
                     key={p.id}
                     className="flex items-center justify-between gap-2 rounded-md border border-slate-700 bg-slate-950/85 px-3 py-2 text-xs font-mono-hud"
                   >
                     <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-sm border border-white/60 shrink-0"
+                        style={{ backgroundColor: charColor.swatchHex }}
+                        title={charColor.name}
+                      />
                       <span className="text-slate-500">#{idx + 1}</span>
                       {p.isHost && (
                         <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -949,7 +980,8 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                       {p.ready ? 'Ready' : 'Wait'}
                     </span>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 

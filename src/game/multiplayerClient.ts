@@ -1,5 +1,5 @@
 import { computePingMs } from './types';
-import type { SniperColorId, Vec3 } from './types';
+import type { PlayerColorId, SniperColorId, Vec3 } from './types';
 import {
   round3,
   round4,
@@ -258,7 +258,8 @@ export class MultiplayerClient {
     name: string,
     sniperColorId?: SniperColorId,
     visibility?: RoomVisibility,
-    platform: PlayerPlatform = 'desktop'
+    platform: PlayerPlatform = 'desktop',
+    playerColorId?: PlayerColorId
   ): Promise<void> {
     this.subscribedToRooms = false;
     this.preferredPlatform = platform;
@@ -267,6 +268,7 @@ export class MultiplayerClient {
       type: 'create_room',
       name,
       sniperColorId,
+      playerColorId,
       visibility,
       platform,
       clientToken: this.clientToken,
@@ -277,7 +279,8 @@ export class MultiplayerClient {
     code: string,
     name: string,
     sniperColorId?: SniperColorId,
-    platform: PlayerPlatform = 'desktop'
+    platform: PlayerPlatform = 'desktop',
+    playerColorId?: PlayerColorId
   ): Promise<void> {
     this.subscribedToRooms = false;
     this.preferredPlatform = platform;
@@ -287,6 +290,7 @@ export class MultiplayerClient {
       code,
       name,
       sniperColorId,
+      playerColorId,
       platform,
       clientToken: this.clientToken,
     });
@@ -322,6 +326,10 @@ export class MultiplayerClient {
 
   public setColor(sniperColorId: SniperColorId): void {
     this.send({ type: 'set_color', sniperColorId });
+  }
+
+  public setPlayerColor(playerColorId: PlayerColorId): void {
+    this.send({ type: 'set_player_color', playerColorId });
   }
 
   public startMatch(): void {

@@ -668,51 +668,28 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* === BOTTOM CLUSTERS: PUBG-STYLE CENTER DOCK ON MOBILE, CORNERS ON DESKTOP === */}
       {!isSpectator && hud.mobileControlsActive ? (
         <div className="fixed bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 w-[min(220px,42vw)] pointer-events-none">
-          {/* Compact PUBG-style Weapon / Ammo + Speed Strip */}
+          {/* Compact Ammo Only Strip */}
           <div
             key={`ammo-${hud.ammoRefillSeq}`}
             data-testid="hud-ammo-card"
-            className={`w-full flex items-center justify-between gap-2 bg-slate-950/75 border border-slate-700/75 rounded-md px-2.5 py-1.5 shadow-md ${
+            className={`flex flex-col items-center gap-1 bg-slate-950/75 border border-slate-700/75 rounded-md px-3 py-1.5 shadow-md ${
               hud.ammoRefillSeq > 0 ? 'animate-ammo-pulse' : ''
             }`}
           >
-            <div className="flex flex-col leading-tight min-w-0">
-              <span
-                data-testid="hud-posture-status"
-                className={`font-mono-hud text-[9px] font-bold uppercase tracking-wider truncate ${
-                  hud.sliding
-                    ? 'text-amber-300'
-                    : hud.grappleActive
-                      ? 'text-amber-300'
-                      : hud.crouching
-                        ? 'text-sky-300'
-                        : 'text-slate-300'
-                }`}
-              >
-                {hud.sliding
-                  ? t('hud_sliding')
-                  : hud.grappleActive
-                    ? 'HOOK'
-                    : hud.crouching
-                      ? t('hud_crouching')
-                      : `${hud.speed} m/s`}
-              </span>
-              {hud.reloading && (
-                <div className="w-14 h-1 bg-slate-900 rounded-sm overflow-hidden mt-0.5">
-                  <div
-                    className="h-full bg-amber-400 transition-all duration-75"
-                    style={{ width: `${Math.round(hud.reloadProgress * 100)}%` }}
-                  />
-                </div>
-              )}
-            </div>
-
             <div className="flex items-baseline gap-1 font-mono-hud font-extrabold text-white leading-none">
               <span data-testid="hud-ammo" className="text-lg text-amber-300">
                 {hud.ammo}
               </span>
               <span className="text-[11px] text-slate-400">/{hud.maxAmmo}</span>
             </div>
+            {hud.reloading && (
+              <div className="w-14 h-1 bg-slate-900 rounded-sm overflow-hidden">
+                <div
+                  className="h-full bg-amber-400 transition-all duration-75"
+                  style={{ width: `${Math.round(hud.reloadProgress * 100)}%` }}
+                />
+              </div>
+            )}
           </div>
 
           {/* Center-Bottom PUBG-style Horizontal Health Bar */}
@@ -808,42 +785,12 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
           )}
 
-          {/* === DESKTOP BOTTOM-RIGHT CLUSTER: SNIPER AMMO, GRAPPLE & AIRSPEED === */}
+          {/* === DESKTOP BOTTOM-RIGHT CLUSTER: AMMO ONLY === */}
           {!isSpectator && (
           <div
             data-testid="hud-ammo-card"
-            className="fixed bottom-3 right-3 sm:bottom-6 sm:right-6 flex flex-col items-end gap-1.5 sm:gap-2 bg-slate-950/80 border border-slate-700/75 rounded-md px-2.5 py-2 sm:px-4 sm:py-3 shadow-md"
+            className="fixed bottom-3 right-3 sm:bottom-6 sm:right-6 flex flex-col items-end gap-1.5 bg-slate-950/80 border border-slate-700/75 rounded-md px-2.5 py-2 sm:px-3.5 sm:py-2.5 shadow-md"
           >
-            {/* Airspeed, Posture & Grapple status line */}
-            <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs font-mono-hud text-slate-200">
-              <span>{hud.speed} m/s</span>
-              <span aria-hidden="true" className="text-slate-500">/</span>
-              <span
-                data-testid="hud-posture-status"
-                className={
-                  hud.sliding
-                    ? 'text-amber-300 font-bold'
-                    : hud.grappleActive
-                      ? 'text-amber-300 font-bold'
-                      : hud.crouching
-                        ? 'text-sky-300 font-bold'
-                        : hud.grounded
-                          ? 'text-slate-300'
-                          : 'text-sky-300 font-bold'
-                }
-              >
-                {hud.sliding
-                  ? t('hud_sliding')
-                  : hud.grappleActive
-                    ? 'Grappling'
-                    : hud.crouching
-                      ? t('hud_crouching')
-                      : hud.grounded
-                        ? `${formatControlCode(hud.controls.jumpGrapple)}: Jump`
-                        : `${formatControlCode(hud.controls.jumpGrapple)}: Grapple`}
-              </span>
-            </div>
-
             {/* Ammo & Pips */}
             <div
               key={`ammo-${hud.ammoRefillSeq}`}
@@ -886,10 +833,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                 />
               </div>
             )}
-
-            <div className="hidden sm:block text-[11px] text-slate-300">
-              {formatControlCode(hud.controls.crouchSlide)}: {t('hud_crouch_slide_label')} · {hud.toggleSniper ? 'Toggle' : 'Hold'} {formatControlCode(hud.controls.scope)} / RMB Scope · {formatControlCode(hud.controls.shoot)} Shoot · {formatControlCode(hud.controls.reload)} Reload · {formatControlCode(hud.controls.inspect)} Inspect
-            </div>
           </div>
           )}
         </>

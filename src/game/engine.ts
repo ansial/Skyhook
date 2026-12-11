@@ -13,12 +13,16 @@ import {
   applyMapColorScheme,
   applyRemoteRigAllegiance,
   applySniperColorScheme,
+  applyViewmodelPlayerColorScheme,
   ArenaVisualRefs,
   BotVisualRig,
   buildArenaEnvironment,
   createBotRig,
   createRemotePlayerRig,
   RemotePlayerRig,
+  updateViewmodelArmLimb,
+  VM_LEFT_WRIST_REST,
+  VM_RIGHT_WRIST_REST,
 } from './arenaBuilder';
 import { MultiplayerClient } from './multiplayerClient';
 import {
@@ -66,8 +70,11 @@ import {
   BotEntity,
   computeFpsValue,
   DEFAULT_MAP_COLOR_ID,
+  DEFAULT_PLAYER_COLOR_ID,
+  DEFAULT_SNIPER_COLOR_ID,
   GamePhase,
   getMapColorScheme,
+  getPlayerColorScheme,
   getSniperColorScheme,
   HudSnapshot,
   InputState,
@@ -76,6 +83,8 @@ import {
   MAP_COLOR_SCHEMES,
   MapColorId,
   MobileUiMode,
+  PLAYER_COLOR_SCHEMES,
+  PlayerColorId,
   PlayerPlatform,
   PlayerState,
   SNIPER_COLOR_SCHEMES,
@@ -150,6 +159,7 @@ interface RemoteInterpolatedPlayer {
   hp: number;
   maxHp: number;
   respawnShieldTimer: number;
+  playerColorId: PlayerColorId;
   sniperColorId: SniperColorId;
   hitFlashTimer: number;
   koTimer: number;
@@ -250,7 +260,8 @@ export class SkyhookEngine {
   private showHitboxes = false;
   private aimAssist = true;
   private controls: ControlBindings = { ...DEFAULT_CONTROL_BINDINGS };
-  private sniperColorId: SniperColorId = 'cobalt-sky';
+  private playerColorId: PlayerColorId = DEFAULT_PLAYER_COLOR_ID;
+  private sniperColorId: SniperColorId = DEFAULT_SNIPER_COLOR_ID;
   private mapColorId: MapColorId = DEFAULT_MAP_COLOR_ID;
   private scoreboardHeld = false;
   private respawnTimer = 0;
@@ -310,6 +321,10 @@ export class SkyhookEngine {
       const savedSens = Number(localStorage.getItem('skyhook_sensitivity'));
       if (Number.isFinite(savedSens) && savedSens >= 0.2 && savedSens <= 2.5) {
         this.sensitivity = savedSens;
+      }
+      const savedPlayerColor = localStorage.getItem('skyhook_player_color') as PlayerColorId | null;
+      if (savedPlayerColor && PLAYER_COLOR_SCHEMES.some((c) => c.id === savedPlayerColor)) {
+        this.playerColorId = savedPlayerColor;
       }
       const savedColor = localStorage.getItem('skyhook_sniper_color') as SniperColorId | null;
       if (savedColor && SNIPER_COLOR_SCHEMES.some((s) => s.id === savedColor)) {
@@ -431,6 +446,7 @@ export class SkyhookEngine {
       initialMapScheme
     );
     applySniperColorScheme(this.arenaRefs, getSniperColorScheme(this.sniperColorId));
+    applyViewmodelPlayerColorScheme(this.arenaRefs, getPlayerColorScheme(this.playerColorId));
     applyMapColorScheme(this.scene, this.arenaRefs, initialMapScheme);
     this.camera.add(this.arenaRefs.sniperViewmodel);
 
@@ -793,6 +809,12 @@ export class SkyhookEngine {
     this.clearHeldInputs();
 
     const localPlayer = room.players.find((p) => p.id === localPlayerId);
+    if (localPlayer) {
+      this.playerColorId = localPlayer.playerColorId;
+      this.sniperColorId = localPlayer.sniperColorId;
+      applySniperColorScheme(this.arenaRefs, getSniperColorScheme(this.sniperColorId));
+      applyViewmodelPlayerColorScheme(this.arenaRefs, getPlayerColorScheme(this.playerColorId));
+    }
     this.mpRole = localPlayer?.role ?? 'spectator';
     const modeMeta = ROOM_MODE_INFO[room.mode];
 
@@ -837,6 +859,10 @@ export class SkyhookEngine {
 
     const local = room.players.find((p) => p.id === this.mpLocalPlayerId);
     if (local) {
+      if (this.playerColorId !== local.playerColorId) {
+        this.playerColorId = local.playerColorId;
+        applyViewmodelPlayerColorScheme(this.arenaRefs, getPlayerColorScheme(this.playerColorId));
+      }
       this.mpRole = local.role;
       this.eliminations = local.kills;
       this.deaths = local.deaths;
@@ -973,7 +999,7 @@ export class SkyhookEngine {
       remote.slideBlend = 0;
       remote.respawnShieldTimer = RESPAWN_SHIELD_DURATION;
       _v1.set(spawn.x, spawn.y + 1.1, spawn.z);
-      this.spawnBurst(_v1, 14, remote.isEnemy ? 0xff2846 : 0x38bdf8, 8);
+      this.spawnBurst(_v1, 14, getPlayerColorScheme(remote.playerColorId).trim, 8);
     }
     this.emitHud();
   }
@@ -1054,7 +1080,7 @@ export class SkyhookEngine {
     if (shooterRemote && shooterRemote.alive) {
       // Compute world barrel muzzle from remote player's rig pose so tracers emerge cleanly from their sniper
       _euler.set(shooterRemote.pitch * 0.65, shooterRemote.yaw, 0, 'YXZ');
-      _v1.set(0.28, 0.17, -1.1).applyEuler(_euler).add(shooterRemote.pos);
+      _v1.set(0.2, 0.19, -1.16).applyEuler(_euler).add(shooterRemote.pos);
       _v1.y += 1.02;
     } else {
       _v1.set(msg.tracerStart.x, msg.tracerStart.y, msg.tracerStart.z);
@@ -1199,6 +1225,7 @@ export class SkyhookEngine {
           hp: p.hp,
           maxHp: p.maxHp,
           respawnShieldTimer: p.respawnShieldTimer,
+          playerColorId: p.playerColorId,
           sniperColorId: p.sniperColorId,
           hitFlashTimer: 0,
           koTimer: 0,
@@ -1209,6 +1236,7 @@ export class SkyhookEngine {
         this.remoteStates.set(p.id, state);
         const rig = createRemotePlayerRig(
           this.isSoftwareGl,
+          getPlayerColorScheme(p.playerColorId),
           getSniperColorScheme(p.sniperColorId),
           isEnemy
         );
@@ -1221,10 +1249,23 @@ export class SkyhookEngine {
       } else {
         existing.name = p.name;
         existing.team = p.team;
-        if (existing.isEnemy !== isEnemy) {
-          existing.isEnemy = isEnemy;
+        const colorOrTeamChanged =
+          existing.isEnemy !== isEnemy ||
+          existing.playerColorId !== p.playerColorId ||
+          existing.sniperColorId !== p.sniperColorId;
+        existing.isEnemy = isEnemy;
+        existing.playerColorId = p.playerColorId;
+        existing.sniperColorId = p.sniperColorId;
+        if (colorOrTeamChanged) {
           const rig = this.remoteRigs.get(p.id);
-          if (rig) applyRemoteRigAllegiance(rig, isEnemy);
+          if (rig) {
+            applyRemoteRigAllegiance(
+              rig,
+              isEnemy,
+              getPlayerColorScheme(p.playerColorId),
+              getSniperColorScheme(p.sniperColorId)
+            );
+          }
         }
         existing.targetPos.set(p.pos.x, p.pos.y, p.pos.z);
         existing.targetYaw = p.yaw;
@@ -1238,7 +1279,6 @@ export class SkyhookEngine {
         existing.hp = p.hp;
         existing.maxHp = p.maxHp;
         existing.respawnShieldTimer = p.respawnShieldTimer;
-        existing.sniperColorId = p.sniperColorId;
       }
     }
 
@@ -1379,7 +1419,7 @@ export class SkyhookEngine {
   }
 
   public setAimAssist(enabled: boolean): void {
-    if (this.matchMode === 'multiplayer') {
+    if (this.matchMode === 'multiplayer' && !this.mobileControlsActive) {
       this.emitHud();
       return;
     }
@@ -1648,9 +1688,32 @@ export class SkyhookEngine {
     this.emitHud();
   }
 
-  public cycleSniperColor(): void {
-    const idx = SNIPER_COLOR_SCHEMES.findIndex((s) => s.id === this.sniperColorId);
-    const next = SNIPER_COLOR_SCHEMES[(idx + 1) % SNIPER_COLOR_SCHEMES.length];
+  public setPlayerColor(id: PlayerColorId): void {
+    const scheme = getPlayerColorScheme(id);
+    if (this.matchMode === 'multiplayer' && this.mpRoom) {
+      const takenByOther = this.mpRoom.players.some(
+        (p) => p.id !== this.mpLocalPlayerId && p.playerColorId === scheme.id
+      );
+      if (takenByOther) {
+        this.emitHud();
+        return;
+      }
+      this.playerColorId = scheme.id;
+      this.mpClient?.setPlayerColor(scheme.id);
+    } else {
+      this.playerColorId = scheme.id;
+    }
+    try {
+      localStorage.setItem('skyhook_player_color', scheme.id);
+    } catch {
+      // Ignore storage errors
+    }
+    applyViewmodelPlayerColorScheme(this.arenaRefs, scheme);
+    this.emitHud();
+  }
+
+  public setSniperColor(id: SniperColorId): void {
+    const next = getSniperColorScheme(id);
     this.sniperColorId = next.id;
     applySniperColorScheme(this.arenaRefs, next);
     if (this.matchMode === 'multiplayer') {
@@ -1662,6 +1725,12 @@ export class SkyhookEngine {
       // Ignore storage errors
     }
     this.emitHud();
+  }
+
+  public cycleSniperColor(): void {
+    const idx = SNIPER_COLOR_SCHEMES.findIndex((s) => s.id === this.sniperColorId);
+    const next = SNIPER_COLOR_SCHEMES[(idx + 1) % SNIPER_COLOR_SCHEMES.length];
+    this.setSniperColor(next.id);
   }
 
   public cycleMapColor(): void {
@@ -2879,7 +2948,7 @@ export class SkyhookEngine {
 
     if (
       this.aimAssist &&
-      this.matchMode === 'singleplayer' &&
+      (this.matchMode === 'singleplayer' || this.mobileControlsActive) &&
       this.inspectTimer <= 0 &&
       this.player.scoped
     ) {
@@ -2989,12 +3058,47 @@ export class SkyhookEngine {
         inspectEnv = Math.min(smoothIn, smoothOut);
       }
 
+      const smoothRange = (edge0: number, edge1: number, x: number): number => {
+        const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+
       const reloadProgress = this.player.reloading
-        ? 1 - this.player.reloadTimer / SNIPER_RELOAD_TIME
+        ? THREE.MathUtils.clamp(1 - this.player.reloadTimer / SNIPER_RELOAD_TIME, 0, 1)
         : 0;
-      const reloadLift = this.player.reloading
-        ? -0.09 * Math.sin(reloadProgress * Math.PI)
+      const reloadEnv = this.player.reloading
+        ? Math.min(smoothRange(0.0, 0.12, reloadProgress), 1 - smoothRange(0.84, 1.0, reloadProgress))
         : 0;
+
+      // Determine active bolt cycle normalized progress [0..1] across shot cycling, reload chamber, or inspect
+      let boltCycleU = -1;
+      if (this.player.reloading) {
+        if (reloadProgress >= 0.78 && reloadProgress <= 0.98) {
+          boltCycleU = (reloadProgress - 0.78) / 0.20;
+        }
+      } else if (this.player.boltTimer > 0 && this.player.boltTimer < 0.60) {
+        boltCycleU = (0.60 - this.player.boltTimer) / 0.60;
+      } else if (inspectActive && inspectP >= 0.18 && inspectP <= 0.46) {
+        boltCycleU = (inspectP - 0.18) / 0.28;
+      }
+
+      let boltGrabBlend = 0;
+      let boltRotZ = 0;
+      let boltPullZ = 0;
+      if (boltCycleU >= 0 && boltCycleU <= 1) {
+        boltGrabBlend =
+          smoothRange(0.0, 0.22, boltCycleU) *
+          (1 - smoothRange(0.78, 1.0, boltCycleU));
+        const liftOpen =
+          smoothRange(0.12, 0.30, boltCycleU) *
+          (1 - smoothRange(0.70, 0.88, boltCycleU));
+        const pullBack =
+          smoothRange(0.26, 0.50, boltCycleU) *
+          (1 - smoothRange(0.54, 0.76, boltCycleU));
+        boltRotZ = 0.68 * liftOpen;
+        boltPullZ = 0.092 * pullBack;
+      }
+
       const spawnOffsetVm = (1 - spawnEase) * -0.32;
       const bob =
         this.player.grounded && !this.player.sliding
@@ -3002,12 +3106,23 @@ export class SkyhookEngine {
           : 0;
       const crouchDip = this.player.sliding ? -0.045 : this.player.crouching ? -0.024 : 0;
       const slideRoll = this.player.sliding ? -0.18 : 0;
-      const recoilZ = this.player.boltTimer > 0.45 ? 0.09 : 0;
+      const recoilZ = this.player.boltTimer > 0.56 ? 0.085 : 0;
+      const boltCantBlend = this.player.reloading || inspectActive ? 0 : boltGrabBlend;
 
-      const targetX = 0.29 + (0.06 - 0.29) * inspectEnv;
+      const targetX =
+        0.28 +
+        (0.06 - 0.28) * inspectEnv -
+        0.075 * reloadEnv -
+        0.04 * boltCantBlend;
       const targetY =
-        -0.28 + reloadLift + spawnOffsetVm + landOffset * 0.5 + crouchDip + 0.13 * inspectEnv;
-      const targetZ = -0.42 + recoilZ + 0.11 * inspectEnv;
+        -0.25 +
+        0.055 * reloadEnv +
+        0.03 * boltCantBlend +
+        spawnOffsetVm +
+        landOffset * 0.5 +
+        crouchDip +
+        0.13 * inspectEnv;
+      const targetZ = -0.54 + recoilZ + 0.04 * reloadEnv + 0.11 * inspectEnv;
 
       vm.position.x = THREE.MathUtils.damp(vm.position.x, targetX, 16, dt);
       vm.position.y = THREE.MathUtils.damp(vm.position.y, targetY + bob, 16, dt);
@@ -3017,41 +3132,162 @@ export class SkyhookEngine {
         vm.rotation.x = inspectEnv * (0.15 + Math.sin(inspectP * Math.PI * 2) * 0.09);
         vm.rotation.y = inspectEnv * (0.8 + Math.sin(inspectP * Math.PI * 2) * 0.2);
         vm.rotation.z = inspectEnv * (-0.38 + Math.sin(inspectP * Math.PI) * 0.56);
+      } else if (this.player.reloading) {
+        vm.rotation.x = 0.09 * reloadEnv;
+        vm.rotation.y = THREE.MathUtils.damp(vm.rotation.y, 0.16 * reloadEnv, 12, dt);
+        vm.rotation.z = THREE.MathUtils.damp(vm.rotation.z, -0.18 * reloadEnv, 12, dt);
       } else {
-        vm.rotation.x = this.player.reloading
-          ? -0.24 * Math.sin(reloadProgress * Math.PI)
-          : this.player.recoilPitch * 1.4;
-        vm.rotation.y = THREE.MathUtils.damp(vm.rotation.y, 0, 14, dt);
-        vm.rotation.z = this.player.reloading
-          ? 0.28 * Math.sin(reloadProgress * Math.PI)
-          : THREE.MathUtils.damp(vm.rotation.z, strafeRoll * 2.4 + slideRoll, 12, dt);
+        vm.rotation.x = this.player.recoilPitch * 1.4;
+        vm.rotation.y = THREE.MathUtils.damp(vm.rotation.y, -0.09 * boltCantBlend, 14, dt);
+        vm.rotation.z = THREE.MathUtils.damp(
+          vm.rotation.z,
+          strafeRoll * 2.4 + slideRoll + 0.13 * boltCantBlend,
+          12,
+          dt
+        );
       }
 
-      // Animate magazine drop/reinsert during reload or mid-inspect mag check
+      // Left hand + Magazine coupled choreography (rest -> grab mag -> pull/swap/seat -> forend)
       const mag = this.arenaRefs.sniperMag;
+      const magGrabX = -0.036;
+      const magGrabY = -0.125;
+      const magGrabZ = -0.015;
+      const magGrabRx = 0.08;
+      const magGrabRy = -0.25;
+      const magGrabRz = -1.15;
+
+      let lWristX = VM_LEFT_WRIST_REST.x;
+      let lWristY = VM_LEFT_WRIST_REST.y;
+      let lWristZ = VM_LEFT_WRIST_REST.z;
+      let lHandRx = 0;
+      let lHandRy = 0;
+      let lHandRz = 0;
+
+      let magPosX = 0;
+      let magPosY = -0.095;
+      let magPosZ = -0.06;
+      let magRotZ = 0;
+      let magVisible = true;
+
       if (this.player.reloading) {
-        mag.position.y = -0.095 - 0.22 * Math.sin(reloadProgress * Math.PI);
-      } else if (inspectActive && inspectP > 0.54 && inspectP < 0.82) {
-        const magCheck = Math.sin(((inspectP - 0.54) / 0.28) * Math.PI);
-        mag.position.y = -0.095 - 0.11 * magCheck;
-      } else {
-        mag.position.y = -0.095;
+        if (reloadProgress < 0.12) {
+          const t = smoothRange(0.0, 0.12, reloadProgress);
+          lWristX = THREE.MathUtils.lerp(VM_LEFT_WRIST_REST.x, magGrabX, t);
+          lWristY = THREE.MathUtils.lerp(VM_LEFT_WRIST_REST.y, magGrabY, t);
+          lWristZ = THREE.MathUtils.lerp(VM_LEFT_WRIST_REST.z, magGrabZ, t);
+          lHandRx = magGrabRx * t;
+          lHandRy = magGrabRy * t;
+          lHandRz = magGrabRz * t;
+        } else if (reloadProgress < 0.36) {
+          const pull = smoothRange(0.12, 0.36, reloadProgress);
+          lWristX = THREE.MathUtils.lerp(magGrabX, -0.068, pull);
+          lWristY = THREE.MathUtils.lerp(magGrabY, -0.35, pull);
+          lWristZ = THREE.MathUtils.lerp(magGrabZ, -0.005, pull);
+          lHandRx = magGrabRx;
+          lHandRy = magGrabRy;
+          lHandRz = magGrabRz;
+          magPosX = lWristX + 0.036;
+          magPosY = lWristY + 0.030;
+          magPosZ = lWristZ - 0.045;
+          magRotZ = -0.16 * pull;
+        } else if (reloadProgress < 0.50) {
+          const dip = Math.sin(((reloadProgress - 0.36) / 0.14) * Math.PI);
+          lWristX = -0.068;
+          lWristY = -0.35 - 0.11 * dip;
+          lWristZ = -0.005;
+          lHandRx = magGrabRx;
+          lHandRy = magGrabRy;
+          lHandRz = magGrabRz;
+          magPosX = lWristX + 0.036;
+          magPosY = lWristY + 0.030;
+          magPosZ = lWristZ - 0.045;
+          magRotZ = -0.16;
+          magVisible = reloadProgress < 0.40 || reloadProgress > 0.46;
+        } else if (reloadProgress < 0.70) {
+          const ins = smoothRange(0.50, 0.70, reloadProgress);
+          lWristX = THREE.MathUtils.lerp(-0.068, magGrabX, ins);
+          lWristY = THREE.MathUtils.lerp(-0.35, magGrabY, ins);
+          lWristZ = THREE.MathUtils.lerp(-0.005, magGrabZ, ins);
+          lHandRx = magGrabRx;
+          lHandRy = magGrabRy;
+          lHandRz = magGrabRz;
+          magPosX = lWristX + 0.036;
+          magPosY = lWristY + 0.030;
+          magPosZ = lWristZ - 0.045;
+          magRotZ = -0.16 * (1 - ins);
+        } else if (reloadProgress < 0.80) {
+          const slap =
+            reloadProgress < 0.74
+              ? 0.010 * Math.sin(((reloadProgress - 0.70) / 0.04) * Math.PI)
+              : 0;
+          const ret = smoothRange(0.72, 0.80, reloadProgress);
+          lWristX = THREE.MathUtils.lerp(magGrabX, VM_LEFT_WRIST_REST.x, ret);
+          lWristY = THREE.MathUtils.lerp(magGrabY + slap, VM_LEFT_WRIST_REST.y, ret);
+          lWristZ = THREE.MathUtils.lerp(magGrabZ, VM_LEFT_WRIST_REST.z, ret);
+          lHandRx = magGrabRx * (1 - ret);
+          lHandRy = magGrabRy * (1 - ret);
+          lHandRz = magGrabRz * (1 - ret);
+          magPosY = -0.095 + slap * 0.5;
+        }
+      } else if (inspectActive && inspectP >= 0.52 && inspectP <= 0.85) {
+        const reach = smoothRange(0.52, 0.60, inspectP) * (1 - smoothRange(0.78, 0.85, inspectP));
+        const pullOut =
+          smoothRange(0.60, 0.68, inspectP) * (1 - smoothRange(0.72, 0.78, inspectP));
+        lWristX = THREE.MathUtils.lerp(VM_LEFT_WRIST_REST.x, magGrabX - 0.012 * pullOut, reach);
+        lWristY = THREE.MathUtils.lerp(VM_LEFT_WRIST_REST.y, magGrabY - 0.115 * pullOut, reach);
+        lWristZ = THREE.MathUtils.lerp(VM_LEFT_WRIST_REST.z, magGrabZ + 0.006 * pullOut, reach);
+        lHandRx = magGrabRx * reach;
+        lHandRy = magGrabRy * reach;
+        lHandRz = magGrabRz * reach;
+        if (pullOut > 0.001) {
+          magPosX = lWristX + 0.036;
+          magPosY = lWristY + 0.030;
+          magPosZ = lWristZ - 0.045;
+          magRotZ = -0.08 * pullOut;
+        }
       }
 
-      // Animate bolt handle pull-back during chamber cycling or early-inspect bolt check
+      mag.visible = magVisible;
+      mag.position.set(magPosX, magPosY, magPosZ);
+      mag.rotation.z = magRotZ;
+
+      // Apply live bolt transform and compute right wrist target directly on the bolt knob
       const bolt = this.arenaRefs.sniperBolt;
-      if (!this.player.reloading && this.player.boltTimer > 0 && this.player.boltTimer < 0.58) {
-        const boltPhase = Math.sin(((0.58 - this.player.boltTimer) / 0.58) * Math.PI);
-        bolt.position.z = 0.02 + boltPhase * 0.085;
-        bolt.rotation.z = boltPhase * 0.62;
-      } else if (inspectActive && inspectP > 0.2 && inspectP < 0.46) {
-        const boltCheck = Math.sin(((inspectP - 0.2) / 0.26) * Math.PI);
-        bolt.position.z = 0.02 + boltCheck * 0.07;
-        bolt.rotation.z = boltCheck * 0.52;
-      } else {
-        bolt.position.z = 0.02;
-        bolt.rotation.z = 0;
-      }
+      bolt.position.z = 0.02 + boltPullZ;
+      bolt.rotation.z = boltRotZ;
+
+      const knobX = 0.034 + 0.058 * Math.cos(boltRotZ);
+      const knobY = 0.025 + 0.058 * Math.sin(boltRotZ);
+      const knobZ = 0.02 + boltPullZ;
+      const boltWristX = knobX + 0.024;
+      const boltWristY = knobY - 0.026;
+      const boltWristZ = knobZ + 0.056;
+
+      const rWristX = THREE.MathUtils.lerp(VM_RIGHT_WRIST_REST.x, boltWristX, boltGrabBlend);
+      const rWristY = THREE.MathUtils.lerp(VM_RIGHT_WRIST_REST.y, boltWristY, boltGrabBlend);
+      const rWristZ = THREE.MathUtils.lerp(VM_RIGHT_WRIST_REST.z, boltWristZ, boltGrabBlend);
+      const rHandRx = -0.25 * boltGrabBlend;
+      const rHandRy = 0.22 * boltGrabBlend;
+      const rHandRz = 0.42 * boltGrabBlend;
+
+      updateViewmodelArmLimb(
+        this.arenaRefs.armRig.left,
+        lWristX,
+        lWristY,
+        lWristZ,
+        lHandRx,
+        lHandRy,
+        lHandRz
+      );
+      updateViewmodelArmLimb(
+        this.arenaRefs.armRig.right,
+        rWristX,
+        rWristY,
+        rWristZ,
+        rHandRx,
+        rHandRy,
+        rHandRz
+      );
     }
   }
 
@@ -3621,8 +3857,14 @@ export class SkyhookEngine {
     let blueTeamKills = 0;
     let redTeamKills = 0;
     let leaderboard: LeaderboardEntry[] = [];
+    const takenPlayerColors: Partial<Record<PlayerColorId, string>> = {};
 
     if (this.matchMode === 'multiplayer' && this.mpRoom) {
+      for (const p of this.mpRoom.players) {
+        if (p.id !== this.mpLocalPlayerId) {
+          takenPlayerColors[p.playerColorId] = p.name;
+        }
+      }
       multiplayerMode = this.mpRoom.mode;
       duelKillLimit = this.mpRoom.killLimit;
       duelTimeRemaining = this.mpRoom.timeRemainingSec;
@@ -3749,7 +3991,7 @@ export class SkyhookEngine {
       sensitivity: this.sensitivity,
       toggleSniper: this.toggleSniper,
       showHitboxes: this.showHitboxes,
-      aimAssist: this.matchMode === 'multiplayer' ? false : this.aimAssist,
+      aimAssist: this.matchMode === 'multiplayer' && !this.mobileControlsActive ? false : this.aimAssist,
       mobileUiMode: this.mobileUiMode,
       mobileControlsActive: this.mobileControlsActive,
       devicePlatform: this.getDevicePlatform(),
@@ -3766,6 +4008,8 @@ export class SkyhookEngine {
       lastKillerHeadshot: this.lastKillerHeadshot,
       lastKillerAirshot: this.lastKillerAirshot,
       lastKillerGrapple: this.lastKillerGrapple,
+      playerColorId: this.playerColorId,
+      takenPlayerColors,
       sniperColorId: this.sniperColorId,
       mapColorId: this.mapColorId,
       matchMode: this.matchMode,

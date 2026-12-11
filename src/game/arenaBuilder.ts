@@ -20,6 +20,7 @@ import {
   getMapColorScheme,
   MAP_COLOR_SCHEMES,
   MapColorScheme,
+  PlayerColorScheme,
   SniperColorScheme,
   ZoneStyle,
 } from './types';
@@ -29,6 +30,29 @@ export interface SniperMaterialRefs {
   metal: THREE.MeshStandardMaterial;
   accent: THREE.MeshStandardMaterial;
   lens: THREE.MeshStandardMaterial;
+}
+
+export interface PlayerViewmodelArmRefs {
+  armor: THREE.MeshStandardMaterial;
+  underSuit: THREE.MeshStandardMaterial;
+  trim: THREE.MeshStandardMaterial;
+}
+
+export interface ViewmodelArmLimb {
+  shoulderPos: THREE.Vector3;
+  poleDir: THREE.Vector3;
+  upperLen: number;
+  foreLen: number;
+  upperArm: THREE.Group;
+  elbowJoint: THREE.Group;
+  forearm: THREE.Group;
+  wristJoint: THREE.Mesh;
+  handGroup: THREE.Group;
+}
+
+export interface PlayerViewmodelArmRig {
+  left: ViewmodelArmLimb;
+  right: ViewmodelArmLimb;
 }
 
 export interface MapThemeRefs {
@@ -51,6 +75,8 @@ export interface ArenaVisualRefs {
   sniperBolt: THREE.Object3D;
   sniperMag: THREE.Object3D;
   sniperMaterials: SniperMaterialRefs;
+  armMaterials: PlayerViewmodelArmRefs;
+  armRig: PlayerViewmodelArmRig;
   mapThemeRefs: MapThemeRefs;
   grappleLine: THREE.Mesh;
   grappleTip: THREE.Mesh;
@@ -75,6 +101,12 @@ export interface RemotePlayerRig {
   bodyParts: THREE.Mesh[];
   accentParts: THREE.Mesh[];
   outlineParts: THREE.Mesh[];
+  armorMat: THREE.MeshStandardMaterial;
+  underSuitMat: THREE.MeshStandardMaterial;
+  trimMat: THREE.MeshStandardMaterial;
+  visorMat: THREE.MeshStandardMaterial;
+  rifleBodyMat: THREE.MeshStandardMaterial;
+  rifleAccentMat: THREE.MeshStandardMaterial;
   outlineMat: THREE.MeshBasicMaterial;
   markerMesh: THREE.Mesh;
   visorMesh: THREE.Mesh;
@@ -113,7 +145,11 @@ interface SharedRemoteGeometries {
   visor: THREE.BoxGeometry;
   rightArm: THREE.BoxGeometry;
   leftArm: THREE.BoxGeometry;
+  armSegment: THREE.BoxGeometry;
+  elbowJoint: THREE.BoxGeometry;
+  handGlove: THREE.BoxGeometry;
   rifleReceiver: THREE.BoxGeometry;
+  rifleGrip: THREE.BoxGeometry;
   rifleStock: THREE.BoxGeometry;
   rifleBarrel: THREE.CylinderGeometry;
   rifleMuzzle: THREE.BoxGeometry;
@@ -149,7 +185,11 @@ function getSharedRemoteGeos(): SharedRemoteGeometries {
       visor: new THREE.BoxGeometry(0.32, 0.13, 0.09),
       rightArm: new THREE.BoxGeometry(0.15, 0.34, 0.16),
       leftArm: new THREE.BoxGeometry(0.14, 0.38, 0.15),
+      armSegment: new THREE.BoxGeometry(0.135, 1, 0.135),
+      elbowJoint: new THREE.BoxGeometry(0.145, 0.145, 0.145),
+      handGlove: new THREE.BoxGeometry(0.125, 0.115, 0.14),
       rifleReceiver: new THREE.BoxGeometry(0.08, 0.1, 0.46),
+      rifleGrip: new THREE.BoxGeometry(0.055, 0.12, 0.06),
       rifleStock: new THREE.BoxGeometry(0.065, 0.11, 0.24),
       rifleBarrel: new THREE.CylinderGeometry(0.018, 0.022, 0.56, 8),
       rifleMuzzle: new THREE.BoxGeometry(0.05, 0.05, 0.09),
@@ -443,8 +483,16 @@ export function buildArenaEnvironment(
     initialMapScheme
   );
 
-  // Build First-Person Sniper Rifle Viewmodel
-  const { viewmodel, muzzleFlash, bolt, mag, sniperMaterials } = buildSniperViewmodel();
+  // Build First-Person Sniper Rifle Viewmodel (with two sculpted articulated arms)
+  const {
+    viewmodel,
+    muzzleFlash,
+    bolt,
+    mag,
+    sniperMaterials,
+    armMaterials,
+    armRig,
+  } = buildSniperViewmodel();
 
   // Build Grapple Hook Tether Cable + Tip Hook
   const grappleLine = new THREE.Mesh(
@@ -480,6 +528,8 @@ export function buildArenaEnvironment(
     sniperBolt: bolt,
     sniperMag: mag,
     sniperMaterials,
+    armMaterials,
+    armRig,
     mapThemeRefs: {
       gridCanvas,
       gridTexture: modularGridTex,
@@ -507,6 +557,16 @@ export function applySniperColorScheme(
   refs.sniperMaterials.accent.emissive.setHex(scheme.emissive);
   refs.sniperMaterials.lens.color.setHex(scheme.lens);
   refs.sniperMaterials.lens.emissive.setHex(scheme.accent);
+}
+
+export function applyViewmodelPlayerColorScheme(
+  refs: ArenaVisualRefs,
+  scheme: PlayerColorScheme
+): void {
+  refs.armMaterials.armor.color.setHex(scheme.armor);
+  refs.armMaterials.underSuit.color.setHex(scheme.underSuit);
+  refs.armMaterials.trim.color.setHex(scheme.trim);
+  refs.armMaterials.trim.emissive.setHex(scheme.trim);
 }
 
 export function applyMapColorScheme(
@@ -783,14 +843,113 @@ function buildSurroundingSkyline(
   return { skylineMonolithMat, skylineRidgeMat };
 }
 
+const _ikUp = new THREE.Vector3(0, 1, 0);
+const _ikToWrist = new THREE.Vector3();
+const _ikDir = new THREE.Vector3();
+const _ikBend = new THREE.Vector3();
+const _ikElbow = new THREE.Vector3();
+const _ikWristClamped = new THREE.Vector3();
+const _ikSegDir = new THREE.Vector3();
+
+export const VM_LEFT_WRIST_REST = new THREE.Vector3(0.002, -0.056, -0.21);
+export const VM_RIGHT_WRIST_REST = new THREE.Vector3(0.022, -0.106, 0.16);
+
+export function updateViewmodelArmLimb(
+  limb: ViewmodelArmLimb,
+  wristX: number,
+  wristY: number,
+  wristZ: number,
+  handRotX: number,
+  handRotY: number,
+  handRotZ: number
+): void {
+  _ikWristClamped.set(wristX, wristY, wristZ);
+  _ikToWrist.subVectors(_ikWristClamped, limb.shoulderPos);
+  const rawDist = _ikToWrist.length();
+  const minDist = Math.abs(limb.upperLen - limb.foreLen) + 0.02;
+  const maxDist = limb.upperLen + limb.foreLen - 0.006;
+  const dist = THREE.MathUtils.clamp(rawDist, minDist, maxDist);
+
+  if (rawDist > 1e-5) {
+    _ikDir.copy(_ikToWrist).divideScalar(rawDist);
+  } else {
+    _ikDir.set(0, 0, -1);
+  }
+  _ikWristClamped.copy(limb.shoulderPos).addScaledVector(_ikDir, dist);
+
+  // Project pole hint orthogonal to shoulder->wrist vector
+  const poleProj = limb.poleDir.dot(_ikDir);
+  _ikBend.copy(limb.poleDir).addScaledVector(_ikDir, -poleProj);
+  if (_ikBend.lengthSq() < 1e-6) {
+    _ikBend.set(0, -1, 0);
+  } else {
+    _ikBend.normalize();
+  }
+
+  // Law of cosines for exact elbow joint position
+  const a =
+    (limb.upperLen * limb.upperLen - limb.foreLen * limb.foreLen + dist * dist) /
+    (2 * dist);
+  const hSq = Math.max(0, limb.upperLen * limb.upperLen - a * a);
+  const h = Math.sqrt(hSq);
+  _ikElbow
+    .copy(limb.shoulderPos)
+    .addScaledVector(_ikDir, a)
+    .addScaledVector(_ikBend, h);
+
+  // Upper arm: shoulder -> elbow
+  limb.upperArm.position.copy(limb.shoulderPos);
+  _ikSegDir.subVectors(_ikElbow, limb.shoulderPos).normalize();
+  limb.upperArm.quaternion.setFromUnitVectors(_ikUp, _ikSegDir);
+
+  // Seamless spherical elbow joint aligned gently toward pole
+  limb.elbowJoint.position.copy(_ikElbow);
+  limb.elbowJoint.quaternion.copy(limb.upperArm.quaternion);
+
+  // Forearm: elbow -> wrist
+  limb.forearm.position.copy(_ikElbow);
+  _ikSegDir.subVectors(_ikWristClamped, _ikElbow).normalize();
+  limb.forearm.quaternion.setFromUnitVectors(_ikUp, _ikSegDir);
+
+  // Spherical wrist + articulated hand
+  limb.wristJoint.position.copy(_ikWristClamped);
+  limb.handGroup.position.copy(_ikWristClamped);
+  limb.handGroup.rotation.set(handRotX, handRotY, handRotZ);
+}
+
 function buildSniperViewmodel(): {
   viewmodel: THREE.Group;
   muzzleFlash: THREE.Mesh;
   bolt: THREE.Object3D;
   mag: THREE.Object3D;
   sniperMaterials: SniperMaterialRefs;
+  armMaterials: PlayerViewmodelArmRefs;
+  armRig: PlayerViewmodelArmRig;
 } {
   const vm = new THREE.Group();
+
+  const armArmorMat = new THREE.MeshStandardMaterial({
+    color: 0xdc2626,
+    roughness: 0.45,
+    metalness: 0.34,
+  });
+  const armUnderSuitMat = new THREE.MeshStandardMaterial({
+    color: 0x7f1d1d,
+    roughness: 0.65,
+    metalness: 0.2,
+  });
+  const armTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xf87171,
+    roughness: 0.28,
+    metalness: 0.5,
+    emissive: 0xf87171,
+    emissiveIntensity: 0.25,
+  });
+  const gloveMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.55,
+    metalness: 0.25,
+  });
 
   const bodyMat = new THREE.MeshStandardMaterial({
     color: 0x1e293b,
@@ -1037,8 +1196,242 @@ function buildSniperViewmodel(): {
   muzzleFlash.visible = false;
   vm.add(muzzleFlash);
 
+  // 9. Sculpted First-Person TWO ARMS & ARTICULATED GLOVED HANDS
+  const buildArmLimb = (
+    side: 'left' | 'right',
+    shoulderPos: THREE.Vector3,
+    poleDir: THREE.Vector3,
+    upperLen: number,
+    foreLen: number
+  ): ViewmodelArmLimb => {
+    const sign = side === 'left' ? -1 : 1;
+
+    // Smooth tapered upper-arm sleeve (origin at shoulder, extends +Y to elbow)
+    const upperArm = new THREE.Group();
+    const upperGeo = new THREE.CylinderGeometry(0.036, 0.044, upperLen, 14);
+    upperGeo.translate(0, upperLen * 0.5, 0);
+    const upperMesh = new THREE.Mesh(upperGeo, armUnderSuitMat);
+    upperArm.add(upperMesh);
+    vm.add(upperArm);
+
+    // Seamless spherical elbow cap + low-profile rounded outer guard
+    const elbowJoint = new THREE.Group();
+    const elbowSphere = new THREE.Mesh(
+      new THREE.SphereGeometry(0.038, 14, 12),
+      armUnderSuitMat
+    );
+    elbowJoint.add(elbowSphere);
+    const elbowGuard = new THREE.Mesh(
+      new THREE.SphereGeometry(0.033, 12, 10),
+      armArmorMat
+    );
+    elbowGuard.scale.set(0.85, 1.15, 0.72);
+    elbowGuard.position.set(sign * 0.012, 0, 0.008);
+    elbowJoint.add(elbowGuard);
+    vm.add(elbowJoint);
+
+    // Sleek tapered forearm bracer + circular cuff ring (origin at elbow, extends +Y to wrist)
+    const forearm = new THREE.Group();
+    const foreGeo = new THREE.CylinderGeometry(0.029, 0.038, foreLen, 14);
+    foreGeo.translate(0, foreLen * 0.5, 0);
+    const foreMesh = new THREE.Mesh(foreGeo, armArmorMat);
+    forearm.add(foreMesh);
+
+    const dorsalSpline = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.005, foreLen * 0.54, 4, 8),
+      armTrimMat
+    );
+    dorsalSpline.position.set(sign * 0.030, foreLen * 0.48, 0.004);
+    forearm.add(dorsalSpline);
+
+    const innerCuffSleeve = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0285, 0.0305, foreLen * 0.14, 12),
+      gloveMat
+    );
+    innerCuffSleeve.position.set(0, foreLen * 0.93, 0);
+    forearm.add(innerCuffSleeve);
+
+    const wristCuffRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.031, 0.005, 8, 18),
+      armTrimMat
+    );
+    wristCuffRing.rotation.x = Math.PI / 2;
+    wristCuffRing.position.set(0, foreLen * 0.87, 0);
+    forearm.add(wristCuffRing);
+
+    vm.add(forearm);
+
+    // Smooth wrist ball bridging cuff & glove
+    const wristJoint = new THREE.Mesh(
+      new THREE.SphereGeometry(0.0285, 12, 10),
+      gloveMat
+    );
+    vm.add(wristJoint);
+
+    // Sculpted anatomical gloved hand pivoted at wrist
+    const handGroup = new THREE.Group();
+    if (side === 'left') {
+      // Left hand rests palm-up (+Y) cradling forend; -X = thumb side, +X = curled fingers side
+      const palm = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.021, 0.030, 4, 10),
+        gloveMat
+      );
+      palm.rotation.x = Math.PI / 2;
+      palm.scale.set(1.22, 1.0, 0.68);
+      palm.position.set(0.002, 0.005, -0.042);
+      handGroup.add(palm);
+
+      const knucklePlate = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.010, 0.034, 4, 8),
+        armArmorMat
+      );
+      knucklePlate.rotation.z = Math.PI / 2;
+      knucklePlate.position.set(0.002, -0.011, -0.046);
+      handGroup.add(knucklePlate);
+
+      const thumbBase = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.009, 0.024, 4, 8),
+        gloveMat
+      );
+      thumbBase.position.set(-0.026, 0.016, -0.028);
+      thumbBase.rotation.set(-0.55, 0.15, 0.32);
+      handGroup.add(thumbBase);
+
+      const thumbTip = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.0078, 0.018, 4, 8),
+        gloveMat
+      );
+      thumbTip.position.set(-0.032, 0.034, -0.050);
+      thumbTip.rotation.set(-0.85, 0.05, 0.12);
+      handGroup.add(thumbTip);
+
+      for (let f = 0; f < 4; f++) {
+        const fz = -0.024 - f * 0.0135;
+        const prox = new THREE.Mesh(
+          new THREE.CapsuleGeometry(0.0072, 0.022, 4, 8),
+          gloveMat
+        );
+        prox.position.set(0.028, 0.019, fz);
+        prox.rotation.z = -0.35;
+        handGroup.add(prox);
+
+        const dist = new THREE.Mesh(
+          new THREE.CapsuleGeometry(0.0066, 0.017, 4, 8),
+          gloveMat
+        );
+        dist.position.set(0.032, 0.039, fz);
+        dist.rotation.z = 0.25;
+        handGroup.add(dist);
+      }
+    } else {
+      // Right hand rests palm-inward (-X) gripping pistol grip; -Z forward toward trigger
+      const palm = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.020, 0.032, 4, 10),
+        gloveMat
+      );
+      palm.rotation.x = Math.PI / 2;
+      palm.scale.set(0.68, 1.0, 1.18);
+      palm.position.set(-0.006, 0.010, -0.038);
+      handGroup.add(palm);
+
+      const knucklePlate = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.010, 0.032, 4, 8),
+        armArmorMat
+      );
+      knucklePlate.position.set(0.012, 0.016, -0.042);
+      knucklePlate.rotation.x = 0.2;
+      handGroup.add(knucklePlate);
+
+      const thumb = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.0082, 0.024, 4, 8),
+        gloveMat
+      );
+      thumb.position.set(-0.022, 0.030, -0.034);
+      thumb.rotation.set(-0.85, -0.25, -0.35);
+      handGroup.add(thumb);
+
+      // Extended trigger index finger pointing toward trigger guard
+      const indexFinger = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.007, 0.032, 4, 8),
+        gloveMat
+      );
+      indexFinger.position.set(-0.018, 0.032, -0.078);
+      indexFinger.rotation.set(Math.PI / 2 - 0.12, 0.14, 0);
+      handGroup.add(indexFinger);
+
+      // Three lower fingers curled cleanly around front of pistol grip
+      for (let f = 0; f < 3; f++) {
+        const fy = 0.010 - f * 0.0145;
+        const prox = new THREE.Mesh(
+          new THREE.CapsuleGeometry(0.0072, 0.024, 4, 8),
+          gloveMat
+        );
+        prox.position.set(-0.020, fy, -0.058);
+        prox.rotation.set(Math.PI / 2, 0.45, 0);
+        handGroup.add(prox);
+
+        const tip = new THREE.Mesh(
+          new THREE.CapsuleGeometry(0.0065, 0.016, 4, 8),
+          gloveMat
+        );
+        tip.position.set(-0.032, fy, -0.062);
+        tip.rotation.set(0, 0, Math.PI / 2);
+        handGroup.add(tip);
+      }
+    }
+    vm.add(handGroup);
+
+    return {
+      shoulderPos,
+      poleDir: poleDir.clone().normalize(),
+      upperLen,
+      foreLen,
+      upperArm,
+      elbowJoint,
+      forearm,
+      wristJoint,
+      handGroup,
+    };
+  };
+
+  const armRig: PlayerViewmodelArmRig = {
+    left: buildArmLimb(
+      'left',
+      new THREE.Vector3(-0.46, -0.14, 0.18),
+      new THREE.Vector3(-0.65, -0.58, 0.05),
+      0.34,
+      0.32
+    ),
+    right: buildArmLimb(
+      'right',
+      new THREE.Vector3(0.26, -0.19, 0.40),
+      new THREE.Vector3(0.55, -0.45, 0.25),
+      0.26,
+      0.26
+    ),
+  };
+
+  updateViewmodelArmLimb(
+    armRig.left,
+    VM_LEFT_WRIST_REST.x,
+    VM_LEFT_WRIST_REST.y,
+    VM_LEFT_WRIST_REST.z,
+    0,
+    0,
+    0
+  );
+  updateViewmodelArmLimb(
+    armRig.right,
+    VM_RIGHT_WRIST_REST.x,
+    VM_RIGHT_WRIST_REST.y,
+    VM_RIGHT_WRIST_REST.z,
+    0,
+    0,
+    0
+  );
+
   // Rest position in first-person right corner
-  vm.position.set(0.28, -0.25, -0.42);
+  vm.position.set(0.28, -0.25, -0.54);
 
   return {
     viewmodel: vm,
@@ -1051,6 +1444,12 @@ function buildSniperViewmodel(): {
       accent: accentMat,
       lens: lensMat,
     },
+    armMaterials: {
+      armor: armArmorMat,
+      underSuit: armUnderSuitMat,
+      trim: armTrimMat,
+    },
+    armRig,
   };
 }
 
@@ -1201,7 +1600,8 @@ export function createBotRig(
 
 export function createRemotePlayerRig(
   isSoftwareGl: boolean,
-  scheme?: SniperColorScheme,
+  playerColor?: PlayerColorScheme,
+  sniperScheme?: SniperColorScheme,
   isEnemy = true
 ): RemotePlayerRig {
   const group = new THREE.Group();
@@ -1212,22 +1612,23 @@ export function createRemotePlayerRig(
   const accentParts: THREE.Mesh[] = [];
   const outlineParts: THREE.Mesh[] = [];
 
-  // High-contrast enemy vs ally palette so rivals stand out sharply against the pale courtyard
-  const armorHex = isEnemy ? 0x1a1625 : 0x162436;
-  const trimHex = isEnemy ? 0xff2846 : 0x38bdf8;
-  const visorHex = isEnemy ? 0xff758f : 0x7dd3fc;
-  const rifleHex = scheme ? scheme.accent : trimHex;
-  const rifleBodyHex = scheme ? scheme.body : 0x1e293b;
+  // Distinctive player character color palette based on chosen character color
+  const armorHex = playerColor ? playerColor.armor : (isEnemy ? 0xdc2626 : 0x2563eb);
+  const underSuitHex = playerColor ? playerColor.underSuit : (isEnemy ? 0x7f1d1d : 0x1e3a8a);
+  const trimHex = playerColor ? playerColor.trim : (isEnemy ? 0xff2846 : 0x38bdf8);
+  const visorHex = playerColor ? playerColor.visor : (isEnemy ? 0xff758f : 0x7dd3fc);
+  const rifleHex = sniperScheme ? sniperScheme.accent : trimHex;
+  const rifleBodyHex = sniperScheme ? sniperScheme.body : 0x1e293b;
 
   const armorMat = new THREE.MeshStandardMaterial({
     color: armorHex,
     roughness: 0.44,
-    metalness: 0.38,
+    metalness: 0.34,
   });
   const underSuitMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    roughness: 0.68,
-    metalness: 0.2,
+    color: underSuitHex,
+    roughness: 0.62,
+    metalness: 0.22,
   });
   const trimMat = new THREE.MeshStandardMaterial({
     color: trimHex,
@@ -1473,44 +1874,62 @@ export function createRemotePlayerRig(
   visorMesh.position.set(0, 0.69, -0.19);
   upperBody.add(visorMesh);
 
-  // Arms holding Sniper Rifle
-  // Right trigger arm
-  addOutlinedPart(
-    upperBody,
-    geos.rightArm,
-    underSuitMat,
-    0.42,
-    0.16,
-    -0.12,
-    0.65,
-    0,
-    0,
-    1.1,
-    'body',
-    false
-  );
-  // Left support forearm reaching forward under handguard
-  addOutlinedPart(
-    upperBody,
-    geos.leftArm,
-    underSuitMat,
-    -0.28,
-    0.13,
-    -0.28,
-    0.95,
-    -0.55,
-    0,
-    1.1,
-    'body',
-    false
-  );
+  // Arms holding Sniper Rifle firmly with two articulated arms (shoulder -> elbow -> hand)
+  const armUp = new THREE.Vector3(0, 1, 0);
+  const addLimbSegment = (
+    start: THREE.Vector3,
+    end: THREE.Vector3,
+    mat: THREE.Material
+  ) => {
+    const dir = new THREE.Vector3().subVectors(end, start);
+    const len = dir.length();
+    const mid = new THREE.Vector3().addVectors(start, end).multiplyScalar(0.5);
+    const quat = new THREE.Quaternion().setFromUnitVectors(armUp, dir.normalize());
+
+    const seg = new THREE.Mesh(geos.armSegment, mat);
+    seg.position.copy(mid);
+    seg.quaternion.copy(quat);
+    seg.scale.set(1, len, 1);
+    upperBody.add(seg);
+    bodyParts.push(seg);
+
+    const outline = new THREE.Mesh(geos.armSegment, outlineMat);
+    outline.position.copy(mid);
+    outline.quaternion.copy(quat);
+    outline.scale.set(1.12, len + 0.02, 1.12);
+    upperBody.add(outline);
+    outlineParts.push(outline);
+  };
+
+  // Right trigger arm: shoulder -> elbow -> pistol grip hand
+  const rShoulder = new THREE.Vector3(0.4, 0.34, 0.0);
+  const rElbow = new THREE.Vector3(0.46, 0.13, -0.06);
+  const rHandPos = new THREE.Vector3(0.2, 0.1, -0.23);
+  addLimbSegment(rShoulder, rElbow, underSuitMat);
+  addLimbSegment(rElbow, rHandPos, underSuitMat);
+  addOutlinedPart(upperBody, geos.elbowJoint, armorMat, rElbow.x, rElbow.y, rElbow.z, 0, 0, 0, 1.1, 'body', false);
+  addOutlinedPart(upperBody, geos.handGlove, trimMat, rHandPos.x, rHandPos.y, rHandPos.z, 0, 0, 0, 1.1, 'accent', false);
+
+  // Left support arm: shoulder -> elbow -> across chest -> rifle forend handguard
+  const lShoulder = new THREE.Vector3(-0.4, 0.34, 0.0);
+  const lElbow = new THREE.Vector3(-0.24, 0.06, -0.28);
+  const lHandPos = new THREE.Vector3(0.2, 0.12, -0.54);
+  addLimbSegment(lShoulder, lElbow, underSuitMat);
+  addLimbSegment(lElbow, lHandPos, underSuitMat);
+  addOutlinedPart(upperBody, geos.elbowJoint, armorMat, lElbow.x, lElbow.y, lElbow.z, 0, 0, 0, 1.1, 'body', false);
+  addOutlinedPart(upperBody, geos.handGlove, trimMat, lHandPos.x, lHandPos.y, lHandPos.z, 0, 0, 0, 1.1, 'accent', false);
 
   // 4. Multi-Part World-Space Sniper Rifle oriented along -Z
   const rifleGroup = new THREE.Group();
-  rifleGroup.position.set(0.28, 0.15, -0.34);
+  rifleGroup.position.set(0.2, 0.17, -0.38);
 
   const rifleReceiver = new THREE.Mesh(geos.rifleReceiver, rifleBodyMat);
   rifleGroup.add(rifleReceiver);
+
+  const rifleGrip = new THREE.Mesh(geos.rifleGrip, rifleBodyMat);
+  rifleGrip.position.set(0, -0.08, 0.15);
+  rifleGrip.rotation.x = -0.25;
+  rifleGroup.add(rifleGrip);
 
   const rifleStock = new THREE.Mesh(geos.rifleStock, underSuitMat);
   rifleStock.position.set(0, -0.015, 0.32);
@@ -1541,7 +1960,7 @@ export function createRemotePlayerRig(
       opacity: 0.95,
     })
   );
-  scopeGlint.position.set(0.28, 0.235, -0.26);
+  scopeGlint.position.set(0.2, 0.255, -0.44);
   scopeGlint.visible = false;
   upperBody.add(scopeGlint);
 
@@ -1651,6 +2070,12 @@ export function createRemotePlayerRig(
     bodyParts,
     accentParts,
     outlineParts,
+    armorMat,
+    underSuitMat,
+    trimMat,
+    visorMat,
+    rifleBodyMat,
+    rifleAccentMat,
     outlineMat,
     markerMesh,
     visorMesh,
@@ -1667,28 +2092,37 @@ export function createRemotePlayerRig(
 
 export function applyRemoteRigAllegiance(
   rig: RemotePlayerRig,
-  isEnemy: boolean
+  isEnemy: boolean,
+  playerColor?: PlayerColorScheme,
+  sniperScheme?: SniperColorScheme
 ): void {
-  const trimHex = isEnemy ? 0xff2846 : 0x38bdf8;
-  const visorHex = isEnemy ? 0xff758f : 0x7dd3fc;
+  const armorHex = playerColor ? playerColor.armor : (isEnemy ? 0xdc2626 : 0x2563eb);
+  const underSuitHex = playerColor ? playerColor.underSuit : (isEnemy ? 0x7f1d1d : 0x1e3a8a);
+  const trimHex = playerColor ? playerColor.trim : (isEnemy ? 0xff2846 : 0x38bdf8);
+  const visorHex = playerColor ? playerColor.visor : (isEnemy ? 0xff758f : 0x7dd3fc);
+
+  rig.armorMat.color.setHex(armorHex);
+  rig.underSuitMat.color.setHex(underSuitHex);
+
+  rig.trimMat.color.setHex(trimHex);
+  rig.trimMat.emissive.setHex(trimHex);
+  rig.trimMat.emissiveIntensity = isEnemy ? 0.52 : 0.4;
+
+  rig.visorMat.color.setHex(visorHex);
+  rig.visorMat.emissive.setHex(trimHex);
 
   rig.outlineMat.color.setHex(trimHex);
   (rig.markerMesh.material as THREE.MeshBasicMaterial).color.setHex(trimHex);
 
-  for (const part of rig.accentParts) {
-    const mat = part.material as THREE.MeshStandardMaterial;
-    mat.color.setHex(trimHex);
-    mat.emissive.setHex(trimHex);
-    mat.emissiveIntensity = isEnemy ? 0.55 : 0.42;
-  }
-
-  const visorMat = rig.visorMesh.material as THREE.MeshStandardMaterial;
-  visorMat.color.setHex(visorHex);
-  visorMat.emissive.setHex(trimHex);
-
   const cableMat = rig.grappleLine.material as THREE.MeshStandardMaterial;
   cableMat.color.setHex(trimHex);
   cableMat.emissive.setHex(trimHex);
+
+  if (sniperScheme) {
+    rig.rifleBodyMat.color.setHex(sniperScheme.body);
+    rig.rifleAccentMat.color.setHex(sniperScheme.accent);
+    rig.rifleAccentMat.emissive.setHex(sniperScheme.accent);
+  }
 }
 
 
