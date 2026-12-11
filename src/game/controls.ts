@@ -1,4 +1,4 @@
-import { ControlAction, ControlBindings, MobileUiMode, SoundSettings } from './types';
+import type { ControlAction, ControlBindings, MobileUiMode, SoundSettings } from './types.ts';
 
 export const DEFAULT_CONTROL_BINDINGS: ControlBindings = {
   moveForward: 'KeyW',
