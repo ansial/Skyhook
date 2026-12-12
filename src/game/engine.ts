@@ -1,13 +1,11 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
-  ARENA_BOXES,
   ARENA_HALF_SIZE,
-  ARENA_RAMPS,
-  BOT_SPAWNS,
+  ArenaMapDefinition,
   CHARACTER_SCALE,
-  GRAPPLE_POINTS,
-  PLAYER_SPAWN,
+  getArenaMap,
+  MAP_A,
 } from './arenaData';
 import {
   applyMapColorScheme,
@@ -19,6 +17,7 @@ import {
   buildArenaEnvironment,
   createBotRig,
   createRemotePlayerRig,
+  rebuildArenaMap,
   RemotePlayerRig,
   updateViewmodelArmLimb,
   VM_LEFT_WRIST_REST,
@@ -40,13 +39,22 @@ import { SoundEngine } from './audio';
 import {
   applyDamageWithShield,
   BOT_AIM_MAX_RANGE,
+  BOT_AREA_FOLLOW_RANGE,
   BOT_BODY_HEIGHT,
+  BOT_FIRE_COOLDOWN_RANGE,
+  BOT_MAX_CONCURRENT_ATTACKERS,
+  BOT_SHOT_DAMAGE,
+  BOT_TELEGRAPH_DURATION,
   checkBotAimLineOfSight,
   computeAimAssistStep,
+  getBotSupportY,
   getHealth,
   getTargetHitboxDimensions,
   hasClearCrosshairTarget,
+  isBotPositionBlocked,
   MAX_HEALTH,
+  pickRandomBotRoamTarget,
+  pickRandomBotSpawn,
   RESPAWN_SHIELD_DURATION,
   resolveSniperShot,
   resolveTargetRayHit,
@@ -65,10 +73,14 @@ import {
   stepPlayerPhysics,
 } from './physics';
 import {
+  ArenaMapId,
   ControlAction,
   ControlBindings,
   BotEntity,
   computeFpsValue,
+  CrosshairSettings,
+  DEFAULT_ARENA_MAP_ID,
+  DEFAULT_CROSSHAIR_SETTINGS,
   DEFAULT_MAP_COLOR_ID,
   DEFAULT_PLAYER_COLOR_ID,
   DEFAULT_SNIPER_COLOR_ID,
@@ -87,9 +99,14 @@ import {
   PlayerColorId,
   PlayerPlatform,
   PlayerState,
+  sanitizeArenaMapId,
+  sanitizeCrosshairSettings,
   SNIPER_COLOR_SCHEMES,
   SniperColorId,
   SoundSettings,
+  TUTORIAL_STEP_ORDER,
+  TutorialHudState,
+  TutorialStepId,
   Vec3,
 } from './types';
 import {
@@ -192,8 +209,10 @@ export class SkyhookEngine {
   private sound = new SoundEngine();
   private arenaRefs: ArenaVisualRefs;
 
+  private mapId: ArenaMapId = DEFAULT_ARENA_MAP_ID;
+  private activeMapDef: ArenaMapDefinition = MAP_A;
   private phase: GamePhase = 'title';
-  private player: PlayerState = createInitialPlayer(PLAYER_SPAWN);
+  private player: PlayerState = createInitialPlayer(MAP_A.playerSpawn);
   private input: InputState = {
     forward: false,
     backward: false,
@@ -225,8 +244,12 @@ export class SkyhookEngine {
   private bots: BotEntity[] = [];
   private botRigs = new Map<string, BotVisualRig>();
 
-  // Multiplayer runtime state
-  private matchMode: 'singleplayer' | 'multiplayer' = 'singleplayer';
+  // Mode runtime state
+  private matchMode: 'singleplayer' | 'multiplayer' | 'tutorial' = 'singleplayer';
+  private tutorialStepIndex = 0;
+  private tutorialCompleted = false;
+  private tutorialWalkKeys = { w: false, a: false, s: false, d: false };
+  private tutorialWalkDistance = 0;
   private mpClient: MultiplayerClient | null = null;
   private mpLocalPlayerId: string | null = null;
   private mpRoom: MultiplayerRoomSnapshot | null = null;
@@ -258,7 +281,8 @@ export class SkyhookEngine {
   private sensitivity = 1.0;
   private toggleSniper = false;
   private showHitboxes = false;
-  private aimAssist = true;
+  private aimAssist = false;
+  private crosshairSettings: CrosshairSettings = { ...DEFAULT_CROSSHAIR_SETTINGS };
   private controls: ControlBindings = { ...DEFAULT_CONTROL_BINDINGS };
   private playerColorId: PlayerColorId = DEFAULT_PLAYER_COLOR_ID;
   private sniperColorId: SniperColorId = DEFAULT_SNIPER_COLOR_ID;
@@ -334,6 +358,11 @@ export class SkyhookEngine {
       if (savedMapColor && MAP_COLOR_SCHEMES.some((m) => m.id === savedMapColor)) {
         this.mapColorId = savedMapColor;
       }
+      const savedMapId = localStorage.getItem('skyhook_map_id');
+      if (savedMapId) {
+        this.mapId = sanitizeArenaMapId(savedMapId);
+        this.activeMapDef = getArenaMap(this.mapId);
+      }
       const savedToggle = localStorage.getItem('skyhook_toggle_sniper');
       if (savedToggle === 'true' || savedToggle === 'false') {
         this.toggleSniper = savedToggle === 'true';
@@ -357,7 +386,17 @@ export class SkyhookEngine {
       }
       const savedControls = localStorage.getItem('skyhook_controls');
       if (savedControls) {
-        this.controls = sanitizeControlBindings(JSON.parse(savedControls));
+        const loaded = sanitizeControlBindings(JSON.parse(savedControls));
+        if (!localStorage.getItem('skyhook_controls_rmb_v1') && loaded.scope === 'Digit2') {
+          loaded.scope = 'Mouse2';
+          localStorage.setItem('skyhook_controls', JSON.stringify(loaded));
+        }
+        localStorage.setItem('skyhook_controls_rmb_v1', '1');
+        this.controls = loaded;
+      }
+      const savedCrosshair = localStorage.getItem('skyhook_crosshair');
+      if (savedCrosshair) {
+        this.crosshairSettings = sanitizeCrosshairSettings(JSON.parse(savedCrosshair));
       }
     } catch {
       // Ignore storage access errors
@@ -395,7 +434,7 @@ export class SkyhookEngine {
     this.scene = new THREE.Scene();
     const skyColor = new THREE.Color(0xc8dcf0);
     this.scene.background = skyColor;
-    this.scene.fog = new THREE.Fog(0xc8dcf0, 85, 255);
+    this.scene.fog = new THREE.Fog(0xc8dcf0, 90, 290);
 
     this.camera = new THREE.PerspectiveCamera(86, initW / initH, 0.1, 450);
     this.scene.add(this.camera);
@@ -439,11 +478,12 @@ export class SkyhookEngine {
 
     const initialMapScheme = getMapColorScheme(this.mapColorId);
     this.scene.background = new THREE.Color(initialMapScheme.sky);
-    this.scene.fog = new THREE.Fog(initialMapScheme.fog, 85, 255);
+    this.scene.fog = new THREE.Fog(initialMapScheme.fog, 90, 290);
     this.arenaRefs = buildArenaEnvironment(
       this.scene,
       this.isSoftwareGl,
-      initialMapScheme
+      initialMapScheme,
+      this.activeMapDef
     );
     applySniperColorScheme(this.arenaRefs, getSniperColorScheme(this.sniperColorId));
     applyViewmodelPlayerColorScheme(this.arenaRefs, getPlayerColorScheme(this.playerColorId));
@@ -561,7 +601,7 @@ export class SkyhookEngine {
   }
 
   private resetMatchEntities(): void {
-    this.player = createInitialPlayer(PLAYER_SPAWN);
+    this.player = createInitialPlayer(this.activeMapDef.playerSpawn);
     this.eliminations = 0;
     this.deaths = 0;
     this.shotsFired = 0;
@@ -606,15 +646,28 @@ export class SkyhookEngine {
     }
     this.botRigs.clear();
 
-    this.bots = BOT_SPAWNS.map((sp, idx) => {
+    const spawnedBots: BotEntity[] = [];
+    const botSpawns = this.activeMapDef.botSpawns;
+    for (let idx = 0; idx < botSpawns.length; idx++) {
+      const sp = botSpawns[idx];
+      const spawnPos = pickRandomBotSpawn(
+        botSpawns,
+        this.player.pos,
+        spawnedBots,
+        sp.id,
+        this.activeMapDef.boxes,
+        ARENA_HALF_SIZE,
+        Math.random,
+        this.activeMapDef.minFloorY
+      );
       const hpBits = new Uint8Array(1);
       hpBits[0] = MAX_HEALTH;
       const bot: BotEntity = {
         id: sp.id,
         archetype: sp.archetype,
-        pos: { x: sp.x, y: sp.y, z: sp.z },
+        pos: spawnPos,
         vel: { x: 0, y: 0, z: 0 },
-        yaw: 0,
+        yaw: Math.atan2(this.player.pos.x - spawnPos.x, this.player.pos.z - spawnPos.z),
         hpBits,
         maxHp: MAX_HEALTH,
         alive: true,
@@ -622,21 +675,28 @@ export class SkyhookEngine {
         koTimer: 0,
         hitFlashTimer: 0,
         telegraphTimer: 0,
-        attackCooldown: 5.0 + idx * 0.9,
+        attackCooldown: 2.2 + Math.random() * 2.0,
         patrolIndex: 0,
         patrolTargets: sp.patrolTargets,
         strafeDir: idx % 2 === 0 ? 1 : -1,
-        strafeTimer: 1.5,
+        strafeTimer: 1.2 + Math.random() * 1.1,
         hasLineOfSight: false,
         spawnAnimTimer: 0,
+        roamTarget: null,
+        roamTimer: 0,
+        stridePhase: Math.random() * Math.PI * 2,
+        chasing: false,
+        recoilKick: 0,
       };
       const rig = createBotRig(sp.archetype, this.isSoftwareGl);
       rig.group.position.set(bot.pos.x, bot.pos.y, bot.pos.z);
+      rig.group.rotation.y = bot.yaw;
       rig.hitboxGroup.visible = this.showHitboxes;
       this.scene.add(rig.group);
       this.botRigs.set(bot.id, rig);
-      return bot;
-    });
+      spawnedBots.push(bot);
+    }
+    this.bots = spawnedBots;
   }
 
   private setPhase(phase: GamePhase): void {
@@ -744,10 +804,13 @@ export class SkyhookEngine {
     this.sound.warmUp();
     this.clearRemotePlayers();
     this.matchMode = 'singleplayer';
+    this.tutorialStepIndex = 0;
+    this.tutorialCompleted = false;
     this.mpClient = null;
     this.mpLocalPlayerId = null;
     this.mpRoom = null;
     this.mpRole = null;
+    this.applyActiveMap(this.mapId);
     this.resetMatchEntities();
     this.setPhase('playing');
     if (document.activeElement instanceof HTMLElement) {
@@ -755,6 +818,134 @@ export class SkyhookEngine {
     }
     this.renderer.domElement.focus?.();
     this.requestPointerLockSafe();
+    this.emitHud();
+  }
+
+  public startTutorial(): void {
+    this.sound.warmUp();
+    this.clearRemotePlayers();
+    this.matchMode = 'tutorial';
+    this.mpClient = null;
+    this.mpLocalPlayerId = null;
+    this.mpRoom = null;
+    this.mpRole = null;
+    this.applyActiveMap('a');
+    this.resetMatchEntities();
+
+    // Replace combat bots with stationary, non-hostile practice target dummies in clear sight
+    for (const rig of this.botRigs.values()) {
+      this.scene.remove(rig.group);
+    }
+    this.botRigs.clear();
+
+    const dummyConfigs: Array<{ id: string; archetype: 'marksman' | 'overwatch'; x: number; y: number; z: number }> = [
+      { id: 'tutorial-dummy-ground', archetype: 'marksman', x: 0, y: 0, z: 14 },
+      { id: 'tutorial-dummy-bridge', archetype: 'overwatch', x: 0, y: 9.4, z: 0 },
+    ];
+    this.bots = dummyConfigs.map((cfg) => {
+      const hpBits = new Uint8Array(1);
+      hpBits[0] = MAX_HEALTH;
+      const bot: BotEntity = {
+        id: cfg.id,
+        archetype: cfg.archetype,
+        pos: { x: cfg.x, y: cfg.y, z: cfg.z },
+        vel: { x: 0, y: 0, z: 0 },
+        yaw: 0,
+        hpBits,
+        maxHp: MAX_HEALTH,
+        alive: true,
+        respawnTimer: 0,
+        koTimer: 0,
+        hitFlashTimer: 0,
+        telegraphTimer: 0,
+        attackCooldown: 999,
+        patrolIndex: 0,
+        patrolTargets: [],
+        strafeDir: 1,
+        strafeTimer: 0,
+        hasLineOfSight: false,
+        spawnAnimTimer: 0,
+      };
+      const rig = createBotRig(cfg.archetype, this.isSoftwareGl);
+      rig.group.position.set(bot.pos.x, bot.pos.y, bot.pos.z);
+      rig.hitboxGroup.visible = this.showHitboxes;
+      this.scene.add(rig.group);
+      this.botRigs.set(bot.id, rig);
+      return bot;
+    });
+
+    this.tutorialStepIndex = 0;
+    this.tutorialCompleted = false;
+    this.tutorialWalkKeys = { w: false, a: false, s: false, d: false };
+    this.tutorialWalkDistance = 0;
+
+    this.setPhase('playing');
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    this.renderer.domElement.focus?.();
+    this.requestPointerLockSafe();
+    this.emitHud();
+  }
+
+  public skipTutorialStep(): void {
+    if (this.matchMode !== 'tutorial' || this.tutorialCompleted) return;
+    this.advanceTutorialStep(false);
+  }
+
+  private getCurrentTutorialStep(): TutorialStepId {
+    return TUTORIAL_STEP_ORDER[
+      Math.max(0, Math.min(TUTORIAL_STEP_ORDER.length - 1, this.tutorialStepIndex))
+    ];
+  }
+
+  private prepareTutorialStep(stepId: TutorialStepId): void {
+    if (stepId === 'shoot') {
+      for (const bot of this.bots) {
+        if (!bot.alive) {
+          bot.alive = true;
+          setHealth(bot, bot.maxHp);
+          bot.koTimer = 0;
+          bot.respawnTimer = 0;
+          const rig = this.botRigs.get(bot.id);
+          if (rig) {
+            rig.group.visible = true;
+            rig.group.rotation.set(0, 0, 0);
+            rig.group.scale.setScalar(1);
+            rig.hitboxGroup.visible = this.showHitboxes;
+          }
+        }
+      }
+    } else if (stepId === 'reload') {
+      this.player.boltTimer = 0;
+      if (!this.player.reloading && this.player.ammo >= this.player.maxAmmo) {
+        this.player.ammo = Math.max(1, this.player.maxAmmo - 1);
+      }
+    }
+  }
+
+  private advanceTutorialStep(playChime = true): void {
+    if (this.matchMode !== 'tutorial' || this.tutorialCompleted) return;
+    if (playChime) {
+      this.sound.playPlayerDeath();
+    }
+    const nextIndex = this.tutorialStepIndex + 1;
+    if (nextIndex >= TUTORIAL_STEP_ORDER.length) {
+      this.tutorialStepIndex = TUTORIAL_STEP_ORDER.length - 1;
+      this.tutorialCompleted = true;
+      this.sound.playMatchEnd(true);
+      if (document.pointerLockElement === this.renderer.domElement) {
+        try {
+          document.exitPointerLock?.();
+        } catch {
+          // Ignore exit errors
+        }
+      }
+      this.emitHud();
+      return;
+    }
+    this.tutorialStepIndex = nextIndex;
+    this.prepareTutorialStep(this.getCurrentTutorialStep());
     this.emitHud();
   }
 
@@ -771,6 +962,7 @@ export class SkyhookEngine {
     this.mpLocalPlayerId = localPlayerId;
     this.mpRoom = room;
     this.mpStateSendAccum = 0;
+    this.applyActiveMap(room.mapId);
     this.refreshMobileControlsState();
 
     this.eliminations = 0;
@@ -833,7 +1025,7 @@ export class SkyhookEngine {
       this.calloutType = 'normal';
       this.calloutTimer = 2.0;
     } else {
-      this.player = createInitialPlayer(PLAYER_SPAWN);
+      this.player = createInitialPlayer(this.activeMapDef.playerSpawn);
       this.mpSpectatorIndex = 0;
       this.respawnShieldTimer = 0;
       this.spawnAnimTimer = 0;
@@ -855,6 +1047,7 @@ export class SkyhookEngine {
   public applyMultiplayerRoomState(room: MultiplayerRoomSnapshot): void {
     if (this.matchMode !== 'multiplayer') return;
     this.mpRoom = room;
+    this.applyActiveMap(room.mapId);
     this.syncRemotePlayersFromRoom(room);
 
     const local = room.players.find((p) => p.id === this.mpLocalPlayerId);
@@ -1168,6 +1361,7 @@ export class SkyhookEngine {
     this.mpRoom = null;
     this.mpRole = null;
     this.refreshMobileControlsState();
+    this.applyActiveMap(this.mapId);
     this.resetMatchEntities();
     this.setPhase('title');
     this.emitHud();
@@ -1299,7 +1493,8 @@ export class SkyhookEngine {
   public respawnPlayer(): void {
     if (this.matchMode === 'multiplayer') return;
     if (this.phase !== 'respawn' || this.respawnTimer > 0) return;
-    this.player = createInitialPlayer(PLAYER_SPAWN);
+    const spawn = this.activeMapDef.playerSpawn;
+    this.player = createInitialPlayer(spawn);
     this.streak = 0;
     this.respawnTimer = 0;
     this.respawnShieldTimer = RESPAWN_SHIELD_DURATION;
@@ -1325,7 +1520,7 @@ export class SkyhookEngine {
     this.clearHeldInputs();
     this.setPhase('playing');
     this.sound.playRespawn();
-    _v1.set(PLAYER_SPAWN.x, PLAYER_SPAWN.y + 1.1, PLAYER_SPAWN.z);
+    _v1.set(spawn.x, spawn.y + 1.1, spawn.z);
     this.spawnBurst(_v1, 20, 0x38bdf8, 9);
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -1367,6 +1562,10 @@ export class SkyhookEngine {
       this.exitMultiplayerToTitle();
       return;
     }
+    this.matchMode = 'singleplayer';
+    this.tutorialStepIndex = 0;
+    this.tutorialCompleted = false;
+    this.applyActiveMap(this.mapId);
     this.resetMatchEntities();
     this.setPhase('title');
     this.emitHud();
@@ -1432,14 +1631,21 @@ export class SkyhookEngine {
     this.emitHud();
   }
 
-  private enableMobileDefaultsIfUnset(): void {
+  public setCrosshairSettings(partial: Partial<CrosshairSettings>): void {
+    this.crosshairSettings = sanitizeCrosshairSettings({
+      ...this.crosshairSettings,
+      ...partial,
+    });
     try {
-      if (localStorage.getItem('skyhook_aim_assist') === null) {
-        this.aimAssist = true;
-      }
+      localStorage.setItem('skyhook_crosshair', JSON.stringify(this.crosshairSettings));
     } catch {
-      this.aimAssist = true;
+      // Ignore storage errors
     }
+    this.emitHud();
+  }
+
+  private enableMobileDefaultsIfUnset(): void {
+    // Aim assist disabled by default
   }
 
   public setServerDetectedMobile(mobile: boolean): void {
@@ -1748,6 +1954,29 @@ export class SkyhookEngine {
     } catch {
       // Ignore storage errors
     }
+    this.emitHud();
+  }
+
+  private applyActiveMap(targetMapId: ArenaMapId): void {
+    const nextDef = getArenaMap(targetMapId);
+    if (this.activeMapDef.id !== nextDef.id) {
+      this.activeMapDef = nextDef;
+      rebuildArenaMap(this.arenaRefs, nextDef, this.isSoftwareGl);
+    }
+  }
+
+  public setMapId(id: ArenaMapId): void {
+    if (this.phase !== 'title') {
+      return;
+    }
+    const sanitized = sanitizeArenaMapId(id);
+    this.mapId = sanitized;
+    try {
+      localStorage.setItem('skyhook_map_id', sanitized);
+    } catch {
+      // Ignore storage errors
+    }
+    this.applyActiveMap(sanitized);
     this.emitHud();
   }
 
@@ -2266,7 +2495,12 @@ export class SkyhookEngine {
           sliding: r.sliding,
         });
       }
-      const previewHit = resolveTargetRayHit(eyeOrigin, aimDir, candidates, ARENA_BOXES);
+      const previewHit = resolveTargetRayHit(
+        eyeOrigin,
+        aimDir,
+        candidates,
+        this.activeMapDef.boxes
+      );
       _v1.set(
         this.player.scoped ? 0.03 : 0.27,
         this.player.scoped ? -0.11 : -0.21,
@@ -2292,7 +2526,7 @@ export class SkyhookEngine {
       eyeOrigin,
       aimDir,
       this.bots,
-      ARENA_BOXES
+      this.activeMapDef.boxes
     );
     if (!shot.fired) return;
 
@@ -2376,6 +2610,14 @@ export class SkyhookEngine {
             shot.grappleShot,
             true
           );
+        }
+
+        if (
+          this.matchMode === 'tutorial' &&
+          !this.tutorialCompleted &&
+          this.getCurrentTutorialStep() === 'shoot'
+        ) {
+          this.advanceTutorialStep();
         }
       }
     }
@@ -2630,10 +2872,11 @@ export class SkyhookEngine {
       stepPlayerPhysics(
         this.player,
         this.input,
-        ARENA_BOXES,
-        ARENA_RAMPS,
-        GRAPPLE_POINTS,
-        dt
+        this.activeMapDef.boxes,
+        this.activeMapDef.ramps,
+        this.activeMapDef.grapplePoints,
+        dt,
+        this.activeMapDef.minFloorY
       );
       if (!this.wasGrounded && this.player.grounded) {
         if (prevVelY < -4.5) {
@@ -2713,13 +2956,17 @@ export class SkyhookEngine {
 
   private updateTitleTour(dt: number): void {
     this.titleTourAngle += dt * 0.14;
-    const radius = 58;
+    const isTallMap = this.activeMapDef.id === 'b';
+    const isVaultMap = this.activeMapDef.id === 'c';
+    const radius = isTallMap ? 38 : isVaultMap ? 52 : 58;
+    const baseHeight = isTallMap ? 32 : isVaultMap ? 22 : 26;
+    const lookY = isTallMap ? 14 : isVaultMap ? -2 : 10;
     this.camera.position.set(
       Math.cos(this.titleTourAngle) * radius,
-      26 + Math.sin(this.titleTourAngle * 1.5) * 4,
+      baseHeight + Math.sin(this.titleTourAngle * 1.5) * 4,
       Math.sin(this.titleTourAngle) * radius
     );
-    this.camera.lookAt(0, 10, 0);
+    this.camera.lookAt(0, lookY, 0);
     const prevFov = this.camera.fov;
     this.camera.fov = THREE.MathUtils.damp(prevFov, 64, 6, dt);
     if (Math.abs(this.camera.fov - prevFov) > 1e-4) {
@@ -2819,10 +3066,11 @@ export class SkyhookEngine {
     const physRes = stepPlayerPhysics(
       this.player,
       this.input,
-      ARENA_BOXES,
-      ARENA_RAMPS,
-      GRAPPLE_POINTS,
-      dt
+      this.activeMapDef.boxes,
+      this.activeMapDef.ramps,
+      this.activeMapDef.grapplePoints,
+      dt,
+      this.activeMapDef.minFloorY
     );
     if (physRes.grappleAttached || this.player.grounded) {
       this.touchAirGrappleArmed = false;
@@ -2875,11 +3123,62 @@ export class SkyhookEngine {
     tickWeaponAndVitals(this.player, dt);
     if (wasReloading && !this.player.reloading) {
       this.ammoRefillSeq += 1;
-      this.emitHud();
+      if (
+        this.matchMode === 'tutorial' &&
+        !this.tutorialCompleted &&
+        this.getCurrentTutorialStep() === 'reload'
+      ) {
+        this.advanceTutorialStep();
+      } else {
+        this.emitHud();
+      }
     }
     this.syncScopeState();
 
-    // Update weapon inspection & 5s idle auto-trigger
+    // Update interactive tutorial objective checks
+    if (this.matchMode === 'tutorial' && !this.tutorialCompleted) {
+      const step = this.getCurrentTutorialStep();
+      if (step === 'walk') {
+        let changed = false;
+        if (this.input.forward && !this.tutorialWalkKeys.w) {
+          this.tutorialWalkKeys.w = true;
+          changed = true;
+        }
+        if (this.input.left && !this.tutorialWalkKeys.a) {
+          this.tutorialWalkKeys.a = true;
+          changed = true;
+        }
+        if (this.input.backward && !this.tutorialWalkKeys.s) {
+          this.tutorialWalkKeys.s = true;
+          changed = true;
+        }
+        if (this.input.right && !this.tutorialWalkKeys.d) {
+          this.tutorialWalkKeys.d = true;
+          changed = true;
+        }
+        this.tutorialWalkDistance += Math.hypot(this.player.vel.x, this.player.vel.z) * dt;
+        const allWalked =
+          this.tutorialWalkKeys.w &&
+          this.tutorialWalkKeys.a &&
+          this.tutorialWalkKeys.s &&
+          this.tutorialWalkKeys.d;
+        if (allWalked || this.tutorialWalkDistance >= 9) {
+          this.advanceTutorialStep();
+        } else if (changed) {
+          this.emitHud();
+        }
+      } else if (step === 'jump' && physRes.jumped) {
+        this.advanceTutorialStep();
+      } else if (step === 'slide' && (physRes.slid || this.player.sliding)) {
+        this.advanceTutorialStep();
+      } else if (step === 'grapple' && (physRes.grappleAttached || this.player.grapple.active)) {
+        this.advanceTutorialStep();
+      } else if (step === 'scope' && this.player.scoped) {
+        this.advanceTutorialStep();
+      }
+    }
+
+    // Update weapon inspection & 5s idle auto-trigger (suppress auto-inspect during tutorial before inspect step)
     if (this.inspectTimer > 0) {
       if (
         this.player.scoped ||
@@ -2914,7 +3213,7 @@ export class SkyhookEngine {
       this.inspectTimer <= 0 &&
       Math.hypot(this.player.vel.x, this.player.vel.z) < 0.25;
 
-    if (isPlayerIdle) {
+    if (isPlayerIdle && this.matchMode !== 'tutorial') {
       this.idleTimer += dt;
       if (this.idleTimer >= 5.0 && !this.idleInspectTriggered) {
         this.idleInspectTriggered = true;
@@ -2925,7 +3224,7 @@ export class SkyhookEngine {
       this.idleInspectTriggered = false;
     }
 
-    if (this.matchMode === 'singleplayer') {
+    if (this.matchMode === 'singleplayer' || this.matchMode === 'tutorial') {
       this.updateBots(dt);
     } else {
       this.updateRemotePlayers(dt);
@@ -2948,7 +3247,7 @@ export class SkyhookEngine {
 
     if (
       this.aimAssist &&
-      (this.matchMode === 'singleplayer' || this.mobileControlsActive) &&
+      (this.matchMode !== 'multiplayer' || this.mobileControlsActive) &&
       this.inspectTimer <= 0 &&
       this.player.scoped
     ) {
@@ -2963,7 +3262,7 @@ export class SkyhookEngine {
         this.player.scoped,
         eyeOrigin,
         this.getAimAssistTargets(),
-        ARENA_BOXES,
+        this.activeMapDef.boxes,
         dt
       );
       if (assist.nearTarget) {
@@ -3110,19 +3409,19 @@ export class SkyhookEngine {
       const boltCantBlend = this.player.reloading || inspectActive ? 0 : boltGrabBlend;
 
       const targetX =
-        0.28 +
-        (0.06 - 0.28) * inspectEnv -
-        0.075 * reloadEnv -
-        0.04 * boltCantBlend;
+        0.23 +
+        (0.04 - 0.23) * inspectEnv -
+        0.065 * reloadEnv -
+        0.035 * boltCantBlend;
       const targetY =
-        -0.25 +
-        0.055 * reloadEnv +
-        0.03 * boltCantBlend +
+        -0.18 +
+        0.045 * reloadEnv +
+        0.025 * boltCantBlend +
         spawnOffsetVm +
         landOffset * 0.5 +
         crouchDip +
-        0.13 * inspectEnv;
-      const targetZ = -0.54 + recoilZ + 0.04 * reloadEnv + 0.11 * inspectEnv;
+        0.10 * inspectEnv;
+      const targetZ = -0.64 + recoilZ + 0.04 * reloadEnv + 0.10 * inspectEnv;
 
       vm.position.x = THREE.MathUtils.damp(vm.position.x, targetX, 16, dt);
       vm.position.y = THREE.MathUtils.damp(vm.position.y, targetY + bob, 16, dt);
@@ -3147,14 +3446,14 @@ export class SkyhookEngine {
         );
       }
 
-      // Left hand + Magazine coupled choreography (rest -> grab mag -> pull/swap/seat -> forend)
+      // Left hand + Magazine coupled choreography (forend rest -> grab mag -> pull/swap/seat -> forend)
       const mag = this.arenaRefs.sniperMag;
-      const magGrabX = -0.036;
-      const magGrabY = -0.125;
+      const magGrabX = -0.032;
+      const magGrabY = -0.108;
       const magGrabZ = -0.015;
       const magGrabRx = 0.08;
       const magGrabRy = -0.25;
-      const magGrabRz = -1.15;
+      const magGrabRz = -1.10;
 
       let lWristX = VM_LEFT_WRIST_REST.x;
       let lWristY = VM_LEFT_WRIST_REST.y;
@@ -3180,45 +3479,45 @@ export class SkyhookEngine {
           lHandRz = magGrabRz * t;
         } else if (reloadProgress < 0.36) {
           const pull = smoothRange(0.12, 0.36, reloadProgress);
-          lWristX = THREE.MathUtils.lerp(magGrabX, -0.068, pull);
-          lWristY = THREE.MathUtils.lerp(magGrabY, -0.35, pull);
+          lWristX = THREE.MathUtils.lerp(magGrabX, -0.064, pull);
+          lWristY = THREE.MathUtils.lerp(magGrabY, -0.33, pull);
           lWristZ = THREE.MathUtils.lerp(magGrabZ, -0.005, pull);
           lHandRx = magGrabRx;
           lHandRy = magGrabRy;
           lHandRz = magGrabRz;
-          magPosX = lWristX + 0.036;
-          magPosY = lWristY + 0.030;
+          magPosX = lWristX + 0.032;
+          magPosY = lWristY + 0.013;
           magPosZ = lWristZ - 0.045;
           magRotZ = -0.16 * pull;
         } else if (reloadProgress < 0.50) {
           const dip = Math.sin(((reloadProgress - 0.36) / 0.14) * Math.PI);
-          lWristX = -0.068;
-          lWristY = -0.35 - 0.11 * dip;
+          lWristX = -0.064;
+          lWristY = -0.33 - 0.10 * dip;
           lWristZ = -0.005;
           lHandRx = magGrabRx;
           lHandRy = magGrabRy;
           lHandRz = magGrabRz;
-          magPosX = lWristX + 0.036;
-          magPosY = lWristY + 0.030;
+          magPosX = lWristX + 0.032;
+          magPosY = lWristY + 0.013;
           magPosZ = lWristZ - 0.045;
           magRotZ = -0.16;
           magVisible = reloadProgress < 0.40 || reloadProgress > 0.46;
         } else if (reloadProgress < 0.70) {
           const ins = smoothRange(0.50, 0.70, reloadProgress);
-          lWristX = THREE.MathUtils.lerp(-0.068, magGrabX, ins);
-          lWristY = THREE.MathUtils.lerp(-0.35, magGrabY, ins);
+          lWristX = THREE.MathUtils.lerp(-0.064, magGrabX, ins);
+          lWristY = THREE.MathUtils.lerp(-0.33, magGrabY, ins);
           lWristZ = THREE.MathUtils.lerp(-0.005, magGrabZ, ins);
           lHandRx = magGrabRx;
           lHandRy = magGrabRy;
           lHandRz = magGrabRz;
-          magPosX = lWristX + 0.036;
-          magPosY = lWristY + 0.030;
+          magPosX = lWristX + 0.032;
+          magPosY = lWristY + 0.013;
           magPosZ = lWristZ - 0.045;
           magRotZ = -0.16 * (1 - ins);
         } else if (reloadProgress < 0.80) {
           const slap =
             reloadProgress < 0.74
-              ? 0.010 * Math.sin(((reloadProgress - 0.70) / 0.04) * Math.PI)
+              ? 0.012 * Math.sin(((reloadProgress - 0.70) / 0.04) * Math.PI)
               : 0;
           const ret = smoothRange(0.72, 0.80, reloadProgress);
           lWristX = THREE.MathUtils.lerp(magGrabX, VM_LEFT_WRIST_REST.x, ret);
@@ -3240,8 +3539,8 @@ export class SkyhookEngine {
         lHandRy = magGrabRy * reach;
         lHandRz = magGrabRz * reach;
         if (pullOut > 0.001) {
-          magPosX = lWristX + 0.036;
-          magPosY = lWristY + 0.030;
+          magPosX = lWristX + 0.032;
+          magPosY = lWristY + 0.013;
           magPosZ = lWristZ - 0.045;
           magRotZ = -0.08 * pullOut;
         }
@@ -3260,15 +3559,15 @@ export class SkyhookEngine {
       const knobY = 0.025 + 0.058 * Math.sin(boltRotZ);
       const knobZ = 0.02 + boltPullZ;
       const boltWristX = knobX + 0.024;
-      const boltWristY = knobY - 0.026;
-      const boltWristZ = knobZ + 0.056;
+      const boltWristY = knobY - 0.018;
+      const boltWristZ = knobZ + 0.052;
 
       const rWristX = THREE.MathUtils.lerp(VM_RIGHT_WRIST_REST.x, boltWristX, boltGrabBlend);
       const rWristY = THREE.MathUtils.lerp(VM_RIGHT_WRIST_REST.y, boltWristY, boltGrabBlend);
       const rWristZ = THREE.MathUtils.lerp(VM_RIGHT_WRIST_REST.z, boltWristZ, boltGrabBlend);
-      const rHandRx = -0.25 * boltGrabBlend;
-      const rHandRy = 0.22 * boltGrabBlend;
-      const rHandRz = 0.42 * boltGrabBlend;
+      const rHandRx = -0.20 * boltGrabBlend;
+      const rHandRy = 0.18 * boltGrabBlend;
+      const rHandRz = 0.48 * boltGrabBlend;
 
       updateViewmodelArmLimb(
         this.arenaRefs.armRig.left,
@@ -3324,13 +3623,16 @@ export class SkyhookEngine {
       z: this.player.pos.z,
     };
 
-    // Count currently telegraphing bots (attack token pool <= 2)
+    // Count currently telegraphing bots (allow up to BOT_MAX_CONCURRENT_ATTACKERS)
     let activeAttackers = 0;
     for (let i = 0; i < this.bots.length; i++) {
       if (this.bots[i].alive && this.bots[i].telegraphTimer > 0) {
         activeAttackers++;
       }
     }
+
+    const steerAngles = [0, 0.78, -0.78, 1.48, -1.48, 2.2, -2.2];
+    const arenaLimit = ARENA_HALF_SIZE - 4;
 
     for (let i = 0; i < this.bots.length; i++) {
       const bot = this.bots[i];
@@ -3350,19 +3652,51 @@ export class SkyhookEngine {
 
         bot.respawnTimer -= dt;
         if (bot.respawnTimer <= 0) {
-          const sp = BOT_SPAWNS[i];
-          bot.pos = { x: sp.x, y: sp.y, z: sp.z };
-          setHealth(bot, bot.maxHp);
-          bot.alive = true;
-          bot.telegraphTimer = 0;
-          bot.spawnAnimTimer = 0.45;
-          bot.attackCooldown = 5.0 + Math.random() * 2.0;
-          rig.group.visible = true;
-          rig.hitboxGroup.visible = this.showHitboxes;
-          rig.group.rotation.set(0, 0, 0);
-          rig.group.scale.setScalar(0.2);
-          _v1.set(sp.x, sp.y + 1.0, sp.z);
-          this.spawnBurst(_v1, 12, 0x38bdf8, 7);
+          if (this.matchMode === 'tutorial') {
+            setHealth(bot, bot.maxHp);
+            bot.alive = true;
+            bot.telegraphTimer = 0;
+            bot.spawnAnimTimer = 0.35;
+            rig.group.visible = true;
+            rig.hitboxGroup.visible = this.showHitboxes;
+            rig.group.rotation.set(0, 0, 0);
+            rig.group.scale.setScalar(0.2);
+            _v1.set(bot.pos.x, bot.pos.y + 1.0, bot.pos.z);
+            this.spawnBurst(_v1, 12, 0x38bdf8, 7);
+          } else {
+            const sp = pickRandomBotSpawn(
+              this.activeMapDef.botSpawns,
+              this.player.pos,
+              this.bots,
+              bot.id,
+              this.activeMapDef.boxes,
+              ARENA_HALF_SIZE,
+              Math.random,
+              this.activeMapDef.minFloorY
+            );
+            bot.pos = { x: sp.x, y: sp.y, z: sp.z };
+            bot.vel = { x: 0, y: 0, z: 0 };
+            setHealth(bot, bot.maxHp);
+            bot.alive = true;
+            bot.telegraphTimer = 0;
+            bot.spawnAnimTimer = 0.45;
+            bot.attackCooldown = 2.2 + Math.random() * 1.8;
+            bot.roamTarget = null;
+            bot.roamTimer = 0;
+            bot.chasing = false;
+            bot.recoilKick = 0;
+            bot.yaw = Math.atan2(this.player.pos.x - sp.x, this.player.pos.z - sp.z);
+            rig.group.visible = true;
+            rig.hitboxGroup.visible = this.showHitboxes;
+            rig.group.rotation.set(0, bot.yaw, 0);
+            rig.group.scale.setScalar(0.2);
+            rig.leftLeg.rotation.x = 0;
+            rig.rightLeg.rotation.x = 0;
+            rig.upperBody.rotation.x = 0;
+            rig.rifleGroup.position.z = 0.38;
+            _v1.set(sp.x, sp.y + 1.0, sp.z);
+            this.spawnBurst(_v1, 12, 0x38bdf8, 7);
+          }
         }
         continue;
       }
@@ -3380,88 +3714,214 @@ export class SkyhookEngine {
         }
       }
 
-      // === 3 DISTINCT AI MOVEMENT POLICIES ===
-      if (bot.archetype === 'overwatch') {
-        // Policy 1: High tower sniper — tight lateral peek-strafe on tower perch
-        const target = bot.patrolTargets[bot.patrolIndex];
-        const dx = target.x - bot.pos.x;
-        const dz = target.z - bot.pos.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist < 0.6) {
-          bot.patrolIndex = (bot.patrolIndex + 1) % bot.patrolTargets.length;
+      if (this.matchMode === 'tutorial') {
+        const lookX = this.player.pos.x - bot.pos.x;
+        const lookZ = this.player.pos.z - bot.pos.z;
+        bot.yaw = Math.atan2(lookX, lookZ);
+        let botSpawnDropY = 0;
+        if (bot.spawnAnimTimer > 0) {
+          bot.spawnAnimTimer = Math.max(0, bot.spawnAnimTimer - dt);
+          const sProg = 1 - bot.spawnAnimTimer / 0.35;
+          const sEase = 1 - Math.pow(1 - sProg, 3);
+          rig.group.scale.setScalar(0.2 + 0.8 * sEase);
+          botSpawnDropY = (1 - sEase) * 1.2;
         } else {
-          bot.pos.x += (dx / dist) * 4.2 * dt;
-          bot.pos.z += (dz / dist) * 4.2 * dt;
+          rig.group.scale.setScalar(1);
         }
-      } else if (bot.archetype === 'marksman') {
-        // Policy 2: Catwalk / bridge strafer — broad tactical patrol & dodge cadence
-        const target = bot.patrolTargets[bot.patrolIndex];
-        const dx = target.x - bot.pos.x;
-        const dz = target.z - bot.pos.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist < 0.8) {
-          bot.patrolIndex = (bot.patrolIndex + 1) % bot.patrolTargets.length;
-        } else {
-          bot.pos.x += (dx / dist) * 6.8 * dt;
-          bot.pos.z += (dz / dist) * 6.8 * dt;
-        }
-      } else {
-        // Policy 3: Flank Rusher — closes toward mid/south angles + weaves laterally
-        bot.strafeTimer -= dt;
-        if (bot.strafeTimer <= 0) {
-          bot.strafeDir *= -1;
-          bot.strafeTimer = 1.1 + Math.random() * 0.9;
-        }
-        const toPlayerX = this.player.pos.x - bot.pos.x;
-        const toPlayerZ = this.player.pos.z - bot.pos.z;
-        const pDist = Math.hypot(toPlayerX, toPlayerZ);
-        if (pDist > 16) {
-          const nx = toPlayerX / pDist;
-          const nz = toPlayerZ / pDist;
-          const perpX = -nz * bot.strafeDir;
-          const perpZ = nx * bot.strafeDir;
-          const nextX = THREE.MathUtils.clamp(
-            bot.pos.x + (nx * 4.8 + perpX * 4.4) * dt,
-            -ARENA_HALF_SIZE + 4,
-            ARENA_HALF_SIZE - 4
-          );
-          const nextZ = THREE.MathUtils.clamp(
-            bot.pos.z + (nz * 4.8 + perpZ * 4.4) * dt,
-            -ARENA_HALF_SIZE + 4,
-            ARENA_HALF_SIZE - 4
-          );
-          // Keep rushers out of solid monolith boxes
-          if (!this.pointInsideAnyBox(nextX, bot.pos.y + 0.8, nextZ)) {
-            bot.pos.x = nextX;
-            bot.pos.z = nextZ;
-          } else {
-            bot.strafeDir *= -1;
-          }
-        }
+        rig.group.position.set(bot.pos.x, bot.pos.y + botSpawnDropY, bot.pos.z);
+        rig.group.rotation.y = bot.yaw;
+        rig.telegraphBeam.visible = false;
+        continue;
       }
 
-      // Check bot aim range & line of sight
+      // Check aim range & line of sight to player
       const aimCheck = checkBotAimLineOfSight(
         bot.pos,
         playerEye,
-        ARENA_BOXES,
+        this.activeMapDef.boxes,
         BOT_AIM_MAX_RANGE
       );
       bot.hasLineOfSight = aimCheck.hasLineOfSight;
 
-      // Face player when within aim range, otherwise face patrol direction or south
-      if (aimCheck.inRange) {
-        const lookX = this.player.pos.x - bot.pos.x;
-        const lookZ = this.player.pos.z - bot.pos.z;
-        bot.yaw = Math.atan2(lookX, lookZ);
-      } else if (bot.patrolTargets.length > 0) {
-        const pt = bot.patrolTargets[bot.patrolIndex];
-        const px = pt.x - bot.pos.x;
-        const pz = pt.z - bot.pos.z;
-        if (Math.hypot(px, pz) > 0.2) {
-          bot.yaw = Math.atan2(px, pz);
+      const toPlayerX = this.player.pos.x - bot.pos.x;
+      const toPlayerZ = this.player.pos.z - bot.pos.z;
+      const pDist = Math.hypot(toPlayerX, toPlayerZ);
+      const inArea = pDist <= BOT_AREA_FOLLOW_RANGE || aimCheck.hasLineOfSight;
+      bot.chasing = inArea;
+
+      bot.strafeTimer -= dt;
+      if (bot.strafeTimer <= 0) {
+        bot.strafeDir *= -1;
+        bot.strafeTimer = 1.0 + Math.random() * 1.2;
+      }
+
+      // Determine desired movement direction & speed: chase player in area, else roam randomly
+      let moveDirX = 0;
+      let moveDirZ = 0;
+      let moveSpeed = 0;
+
+      if (inArea) {
+        const preferredDist =
+          bot.archetype === 'rusher' ? 8.0 : bot.archetype === 'marksman' ? 15.0 : 21.0;
+        const chaseSpeed =
+          bot.archetype === 'rusher' ? 9.2 : bot.archetype === 'marksman' ? 7.4 : 5.8;
+
+        const invD = pDist > 0.001 ? 1 / pDist : 0;
+        const nx = toPlayerX * invD;
+        const nz = toPlayerZ * invD;
+        const perpX = -nz * bot.strafeDir;
+        const perpZ = nx * bot.strafeDir;
+
+        if (pDist > preferredDist + 2.5) {
+          // Follow player into combat range while weaving slightly
+          moveDirX = nx * 0.88 + perpX * 0.42;
+          moveDirZ = nz * 0.88 + perpZ * 0.42;
+        } else if (pDist < preferredDist - 3.5) {
+          // Too close: backpedal while strafing laterally
+          moveDirX = -nx * 0.55 + perpX * 0.82;
+          moveDirZ = -nz * 0.55 + perpZ * 0.82;
+        } else {
+          // Optimal combat ring: circle-strafe aggressively around player
+          moveDirX = perpX * 0.92 + nx * 0.22;
+          moveDirZ = perpZ * 0.92 + nz * 0.22;
+        }
+        const mLen = Math.hypot(moveDirX, moveDirZ);
+        if (mLen > 0.001) {
+          moveDirX /= mLen;
+          moveDirZ /= mLen;
+          moveSpeed = chaseSpeed;
+        }
+      } else {
+        // Outside player area: pick random roam destinations around the arena
+        bot.roamTimer = (bot.roamTimer ?? 0) - dt;
+        const rt = bot.roamTarget;
+        const distToRoam = rt ? Math.hypot(rt.x - bot.pos.x, rt.z - bot.pos.z) : 0;
+        if (!rt || distToRoam < 1.8 || (bot.roamTimer ?? 0) <= 0) {
+          bot.roamTarget = pickRandomBotRoamTarget(
+            bot.pos,
+            this.activeMapDef.boxes,
+            ARENA_HALF_SIZE,
+            Math.random,
+            this.activeMapDef.minFloorY
+          );
+          bot.roamTimer = 3.5 + Math.random() * 3.0;
+        }
+        const target = bot.roamTarget;
+        if (target) {
+          const rdx = target.x - bot.pos.x;
+          const rdz = target.z - bot.pos.z;
+          const rDist = Math.hypot(rdx, rdz);
+          if (rDist > 0.5) {
+            moveDirX = rdx / rDist;
+            moveDirZ = rdz / rDist;
+            moveSpeed =
+              bot.archetype === 'rusher' ? 6.8 : bot.archetype === 'marksman' ? 6.0 : 5.2;
+          }
         }
       }
+
+      // Apply horizontal movement with obstacle avoidance steering
+      let movedDist = 0;
+      if (moveSpeed > 0) {
+        const baseAngle = Math.atan2(moveDirX, moveDirZ);
+        let stepped = false;
+        for (let aIdx = 0; aIdx < steerAngles.length; aIdx++) {
+          const ang = baseAngle + steerAngles[aIdx];
+          const sx = Math.sin(ang);
+          const sz = Math.cos(ang);
+          const candX = THREE.MathUtils.clamp(
+            bot.pos.x + sx * moveSpeed * dt,
+            -arenaLimit,
+            arenaLimit
+          );
+          const candZ = THREE.MathUtils.clamp(
+            bot.pos.z + sz * moveSpeed * dt,
+            -arenaLimit,
+            arenaLimit
+          );
+          if (!isBotPositionBlocked(candX, bot.pos.y, candZ, this.activeMapDef.boxes, 0.72)) {
+            movedDist = Math.hypot(candX - bot.pos.x, candZ - bot.pos.z);
+            bot.pos.x = candX;
+            bot.pos.z = candZ;
+            moveDirX = sx;
+            moveDirZ = sz;
+            stepped = true;
+            break;
+          }
+        }
+        if (!stepped) {
+          if (inArea) {
+            bot.strafeDir *= -1;
+          } else {
+            bot.roamTarget = pickRandomBotRoamTarget(
+              bot.pos,
+              this.activeMapDef.boxes,
+              ARENA_HALF_SIZE,
+              Math.random,
+              this.activeMapDef.minFloorY
+            );
+            bot.roamTimer = 3.5 + Math.random() * 3.0;
+          }
+        }
+      }
+
+      // Vertical surface tracking (ramps, elevated boxes, and floor gravity)
+      const supportY = getBotSupportY(
+        bot.pos.x,
+        bot.pos.z,
+        bot.pos.y,
+        this.activeMapDef.boxes,
+        this.activeMapDef.ramps,
+        this.activeMapDef.minFloorY
+      );
+      if (bot.pos.y > supportY + 0.04) {
+        bot.vel.y -= 28 * dt;
+        bot.pos.y += bot.vel.y * dt;
+        if (bot.pos.y <= supportY) {
+          bot.pos.y = supportY;
+          bot.vel.y = 0;
+        }
+      } else {
+        bot.pos.y = THREE.MathUtils.damp(bot.pos.y, supportY, 16, dt);
+        if (Math.abs(bot.pos.y - supportY) < 0.02) {
+          bot.pos.y = supportY;
+        }
+        bot.vel.y = 0;
+      }
+
+      // Face player when in area or with LOS, otherwise face movement direction
+      let targetYaw = bot.yaw;
+      if (inArea || aimCheck.inRange) {
+        targetYaw = Math.atan2(toPlayerX, toPlayerZ);
+      } else if (movedDist > 0.001) {
+        targetYaw = Math.atan2(moveDirX, moveDirZ);
+      }
+      let yawDiff = targetYaw - bot.yaw;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      bot.yaw += yawDiff * Math.min(1, dt * 10);
+
+      // Articulated stride & rifle recoil animation
+      if (movedDist > 0.002) {
+        bot.stridePhase = (bot.stridePhase ?? 0) + (movedDist / Math.max(dt, 0.001)) * dt * 1.45;
+        const swing = Math.sin(bot.stridePhase) * 0.56;
+        rig.leftLeg.rotation.x = swing;
+        rig.rightLeg.rotation.x = -swing;
+      } else {
+        rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, 0, 14, dt);
+        rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, 0, 14, dt);
+      }
+
+      if ((bot.recoilKick ?? 0) > 0) {
+        bot.recoilKick = Math.max(0, (bot.recoilKick ?? 0) - dt * 0.9);
+      }
+      rig.rifleGroup.position.z = 0.38 - (bot.recoilKick ?? 0);
+      rig.upperBody.rotation.x = THREE.MathUtils.damp(
+        rig.upperBody.rotation.x,
+        bot.telegraphTimer > 0 ? 0.06 : 0,
+        12,
+        dt
+      );
 
       let botSpawnDropY = 0;
       if (bot.spawnAnimTimer > 0) {
@@ -3484,31 +3944,31 @@ export class SkyhookEngine {
 
         if (bot.telegraphTimer <= 0) {
           rig.telegraphBeam.visible = false;
-          bot.attackCooldown =
-            bot.archetype === 'overwatch'
-              ? 7.2
-              : bot.archetype === 'marksman'
-                ? 6.4
-                : 5.5;
+          const [cdMin, cdMax] = BOT_FIRE_COOLDOWN_RANGE[bot.archetype];
+          bot.attackCooldown = cdMin + Math.random() * (cdMax - cdMin);
 
           if (bot.hasLineOfSight) {
+            bot.recoilKick = 0.14;
             // Bot rifle muzzle in world space
             const sinY = Math.sin(bot.yaw);
             const cosY = Math.cos(bot.yaw);
             _v1.set(
-              bot.pos.x + (cosY * 0.36 + sinY * 0.68) * CHARACTER_SCALE,
+              bot.pos.x + (cosY * 0.20 + sinY * 1.08) * CHARACTER_SCALE,
               bot.pos.y + 1.08 * CHARACTER_SCALE,
-              bot.pos.z + (-sinY * 0.36 + cosY * 0.68) * CHARACTER_SCALE
+              bot.pos.z + (-sinY * 0.20 + cosY * 1.08) * CHARACTER_SCALE
             );
             const botTracerHex = bot.archetype === 'overwatch' ? 0xa855f7 : 0xf43f5e;
 
-            // Player speed makes shots harder to land for bots! (Rewards grappling & movement!)
+            // Player speed makes shots harder to land, while aggressive bots hit reliably on slow/exposed targets
             const playerSpeed = Math.hypot(this.player.vel.x, this.player.vel.z);
-            const dodgeChance = Math.min(0.72, playerSpeed * 0.022 + (this.player.grounded ? 0.1 : 0.28));
+            const dodgeChance = Math.min(
+              0.58,
+              playerSpeed * 0.018 + (this.player.grounded ? 0.04 : 0.22)
+            );
             if (Math.random() > dodgeChance) {
               _v2.set(playerEye.x, playerEye.y - 0.16, playerEye.z);
               this.spawnTracer(_v1, _v2, botTracerHex);
-              const dmg = bot.archetype === 'overwatch' ? 50 : 35;
+              const dmg = BOT_SHOT_DAMAGE[bot.archetype];
               const hitRes = applyDamageWithShield(
                 this.player,
                 dmg,
@@ -3521,7 +3981,7 @@ export class SkyhookEngine {
                 this.calloutTimer = 0.45;
               } else {
                 this.lastDamageBotId = bot.id;
-                this.cameraShakeTrauma = Math.min(1, this.cameraShakeTrauma + 0.45);
+                this.cameraShakeTrauma = Math.min(1, this.cameraShakeTrauma + 0.52);
                 this.sound.playPlayerHurt();
                 this.calloutText = `HIT -${dmg} HP`;
                 this.calloutType = 'damage';
@@ -3529,12 +3989,12 @@ export class SkyhookEngine {
               }
             } else {
               // Dodged shot: trace a visible near-miss bullet past the player to the arena wall
-              const missSpreadX = (Math.random() > 0.5 ? 1 : -1) * (1.2 + Math.random() * 1.4);
-              const missSpreadY = (Math.random() - 0.3) * 1.3;
+              const missSpreadX = (Math.random() > 0.5 ? 1 : -1) * (1.0 + Math.random() * 1.2);
+              const missSpreadY = (Math.random() - 0.3) * 1.1;
               const missAim: Vec3 = {
                 x: playerEye.x + missSpreadX - _v1.x,
                 y: playerEye.y + missSpreadY - _v1.y,
-                z: playerEye.z + (Math.random() - 0.5) * 1.6 - _v1.z,
+                z: playerEye.z + (Math.random() - 0.5) * 1.4 - _v1.z,
               };
               const mLen = Math.hypot(missAim.x, missAim.y, missAim.z) || 1;
               const missDir: Vec3 = {
@@ -3543,7 +4003,13 @@ export class SkyhookEngine {
                 z: missAim.z / mLen,
               };
               const missOrigin: Vec3 = { x: _v1.x, y: _v1.y, z: _v1.z };
-              const wallHit = raycastBoxes(missOrigin, missDir, ARENA_BOXES, 180, false);
+              const wallHit = raycastBoxes(
+                missOrigin,
+                missDir,
+                this.activeMapDef.boxes,
+                180,
+                false
+              );
               const missDist = wallHit ? wallHit.distance : 120;
               _v2.set(
                 missOrigin.x + missDir.x * missDist,
@@ -3560,8 +4026,12 @@ export class SkyhookEngine {
       } else {
         rig.telegraphBeam.visible = false;
         bot.attackCooldown -= dt;
-        if (bot.attackCooldown <= 0 && bot.hasLineOfSight && activeAttackers < 1) {
-          bot.telegraphTimer = bot.archetype === 'overwatch' ? 1.45 : 1.2;
+        if (
+          bot.attackCooldown <= 0 &&
+          bot.hasLineOfSight &&
+          activeAttackers < BOT_MAX_CONCURRENT_ATTACKERS
+        ) {
+          bot.telegraphTimer = BOT_TELEGRAPH_DURATION[bot.archetype];
           activeAttackers += 1;
         }
       }
@@ -3737,24 +4207,6 @@ export class SkyhookEngine {
     }
   }
 
-  private pointInsideAnyBox(x: number, y: number, z: number): boolean {
-    for (let i = 0; i < ARENA_BOXES.length; i++) {
-      const b = ARENA_BOXES[i];
-      if (b.id === 'floor-main') continue;
-      if (
-        x > b.minX - 0.7 &&
-        x < b.maxX + 0.7 &&
-        z > b.minZ - 0.7 &&
-        z < b.maxZ + 0.7 &&
-        y >= b.minY &&
-        y <= b.maxY
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   private updateParticlesAndTracers(dt: number): void {
     let anyActive = false;
     for (let i = 0; i < this.particles.length; i++) {
@@ -3829,8 +4281,8 @@ export class SkyhookEngine {
       findGrappleTarget(
         eye,
         dir,
-        GRAPPLE_POINTS,
-        ARENA_BOXES,
+        this.activeMapDef.grapplePoints,
+        this.activeMapDef.boxes,
         undefined,
         this.mobileControlsActive ? 0.9 : 0.965
       ) !== null;
@@ -3992,6 +4444,7 @@ export class SkyhookEngine {
       toggleSniper: this.toggleSniper,
       showHitboxes: this.showHitboxes,
       aimAssist: this.matchMode === 'multiplayer' && !this.mobileControlsActive ? false : this.aimAssist,
+      crosshairSettings: { ...this.crosshairSettings },
       mobileUiMode: this.mobileUiMode,
       mobileControlsActive: this.mobileControlsActive,
       devicePlatform: this.getDevicePlatform(),
@@ -4012,7 +4465,35 @@ export class SkyhookEngine {
       takenPlayerColors,
       sniperColorId: this.sniperColorId,
       mapColorId: this.mapColorId,
+      mapId:
+        this.matchMode === 'multiplayer' && this.mpRoom
+          ? this.mpRoom.mapId
+          : this.matchMode === 'tutorial'
+            ? 'a'
+            : this.mapId,
       matchMode: this.matchMode,
+      tutorial: {
+        active: this.matchMode === 'tutorial',
+        stepIndex: this.tutorialStepIndex,
+        totalSteps: TUTORIAL_STEP_ORDER.length,
+        stepId: this.getCurrentTutorialStep(),
+        completed: this.tutorialCompleted,
+        walkKeys: { ...this.tutorialWalkKeys },
+        progress:
+          this.getCurrentTutorialStep() === 'reload' && this.player.reloading
+            ? Math.max(0, Math.min(1, 1 - this.player.reloadTimer / SNIPER_RELOAD_TIME))
+            : this.getCurrentTutorialStep() === 'walk'
+              ? Math.max(
+                  [
+                    this.tutorialWalkKeys.w,
+                    this.tutorialWalkKeys.a,
+                    this.tutorialWalkKeys.s,
+                    this.tutorialWalkKeys.d,
+                  ].filter(Boolean).length / 4,
+                  Math.min(1, this.tutorialWalkDistance / 9)
+                )
+              : 0,
+      },
       multiplayerMode,
       multiplayerRole: this.mpRole,
       localTeam,

@@ -34,11 +34,13 @@ export const SLIDE_COOLDOWN = 0.35;
 export const SLIDE_JUMP_SPEED_BONUS = 2.2;
 
 export const GRAPPLE_MAX_RANGE = 60.0;
-export const GRAPPLE_PULL_ACCEL = 40.0;
-export const GRAPPLE_UP_ASSIST = 9.8;
-export const GRAPPLE_MAX_SPEED = 34.0;
+export const GRAPPLE_PULL_ACCEL = 44.0;
+export const GRAPPLE_UP_ASSIST = 10.5;
+export const GRAPPLE_MAX_SPEED = 36.0;
 export const GRAPPLE_COOLDOWN = 0.25;
-export const GRAPPLE_RELEASE_LIFT = 2.4;
+export const GRAPPLE_RELEASE_LIFT = 3.2;
+export const GRAPPLE_REEL_RATE = 16.0;
+export const GRAPPLE_TENSION_STIFFNESS = 38.0;
 
 export function createInitialPlayer(spawn: {
   x: number;
@@ -239,7 +241,23 @@ export function findGrappleTarget(
   if (bestPoint) return bestPoint;
 
   const boxHit = raycastBoxes(eyeOrigin, aimDir, boxes, maxRange, true);
-  if (boxHit) return boxHit.point;
+  if (boxHit) {
+    if (boxHit.boxId.startsWith('deck-')) {
+      // On the surface looking down at the deck floor, ignore top-face floor hits
+      if (boxHit.normal.y > 0.5 && eyeOrigin.y > 0.2) {
+        return null;
+      }
+      // Underground looking at a shaft/hatch opening edge -> hook the top lip to vault onto the surface
+      if (Math.abs(boxHit.normal.y) < 0.5 && eyeOrigin.y <= 0.2) {
+        return {
+          x: boxHit.point.x - boxHit.normal.x * 0.45,
+          y: Math.max(boxHit.point.y, 1.25),
+          z: boxHit.point.z - boxHit.normal.z * 0.45,
+        };
+      }
+    }
+    return boxHit.point;
+  }
 
   // Allow grappling onto outer terrain/floor if aimed downward? Only above ground ledges & blocks
   return null;
@@ -342,7 +360,8 @@ export function stepPlayerPhysics(
   boxes: ArenaBox[],
   ramps: ArenaRamp[],
   grapplePoints: GrapplePoint[],
-  dt: number
+  dt: number,
+  minFloorY = 0
 ): PhysicsStepResult {
   const result: PhysicsStepResult = {
     jumped: false,
@@ -492,9 +511,9 @@ export function stepPlayerPhysics(
           const nx = (target.x - player.pos.x) / Math.max(0.01, dist);
           const ny = (target.y - (player.pos.y + 1.0)) / Math.max(0.01, dist);
           const nz = (target.z - player.pos.z) / Math.max(0.01, dist);
-          player.vel.x += nx * 5.5;
-          player.vel.y = Math.max(player.vel.y + 3.2, ny * 8.5 + 2.5);
-          player.vel.z += nz * 5.5;
+          player.vel.x += nx * 6.0;
+          player.vel.y = Math.max(player.vel.y + 3.4, ny * 9.0 + 2.8);
+          player.vel.z += nz * 6.0;
           result.grappleAttached = true;
         }
       }
@@ -560,38 +579,87 @@ export function stepPlayerPhysics(
       player.vel.z += accelSpeed * wishZ;
     }
 
-    // Grapple tether pull & swing physics
+    // Grapple in-between hybrid physics: dynamic pendulum swing arc + responsive motorized winch pull
     if (player.grapple.active && player.grapple.point) {
       const gp = player.grapple.point;
-      const dx = gp.x - player.pos.x;
-      const dy = gp.y - (player.pos.y + 1.0);
-      const dz = gp.z - player.pos.z;
-      const dist = Math.hypot(dx, dy, dz);
+      const toAnchorX = gp.x - player.pos.x;
+      const toAnchorY = gp.y - (player.pos.y + 1.0);
+      const toAnchorZ = gp.z - player.pos.z;
+      const dist = Math.hypot(toAnchorX, toAnchorY, toAnchorZ);
 
-      if (dist < 2.3) {
-        // Reached grapple anchor -> pop over ledge and detach
+      if (dist < 2.4) {
+        // Reached grapple anchor -> pop over ledge and detach cleanly onto upper surfaces
+        const climbingUp = toAnchorY > 0.2 || (gp.y >= 0 && player.pos.y < gp.y);
         player.grapple.active = false;
         player.grapple.point = null;
         player.grapple.cooldown = GRAPPLE_COOLDOWN;
         player.grapple.wasAirborneDetachTimer = 1.6;
-        player.vel.y = Math.max(player.vel.y, 7.5);
+        player.vel.y = Math.max(player.vel.y, climbingUp ? 9.6 : 7.8);
         result.grappleDetached = true;
       } else {
-        const nx = dx / dist;
-        const ny = dy / dist;
-        const nz = dz / dist;
+        // Unit vector pointing towards anchor
+        const nx = toAnchorX / dist;
+        const ny = toAnchorY / dist;
+        const nz = toAnchorZ / dist;
 
-        // Scoping mid-grapple slows pull slightly for steadier aerial hangtime aim
-        const pullScale = player.scoped ? 0.62 : 1.0;
-        const maxSpeed = player.scoped ? GRAPPLE_MAX_SPEED * 0.72 : GRAPPLE_MAX_SPEED;
+        // Radial unit vector pointing outward from anchor
+        const rx = -nx;
+        const ry = -ny;
+        const rz = -nz;
 
-        player.vel.x += nx * GRAPPLE_PULL_ACCEL * pullScale * dt;
-        player.vel.y += (ny * GRAPPLE_PULL_ACCEL * pullScale + GRAPPLE_UP_ASSIST) * dt;
-        player.vel.z += nz * GRAPPLE_PULL_ACCEL * pullScale * dt;
+        // Reel in rope length smoothly while active
+        const pullScale = player.scoped ? 0.65 : 1.0;
+        const maxSpeed = player.scoped ? GRAPPLE_MAX_SPEED * 0.75 : GRAPPLE_MAX_SPEED;
+        const reelSpeed = GRAPPLE_REEL_RATE * pullScale;
+        player.grapple.maxLength = Math.max(
+          2.0,
+          Math.min(player.grapple.maxLength, dist) - reelSpeed * dt
+        );
 
-        // Smooth air-steering influence while swinging
-        player.vel.x += wishX * 14.0 * dt;
-        player.vel.z += wishZ * 14.0 * dt;
+        // Hybrid tether constraint: balances realistic pendulum swing with responsive motorized pull
+        const currentRope = Math.max(2.0, player.grapple.maxLength);
+        if (dist >= currentRope) {
+          // Outward radial velocity (v · r_hat)
+          const radialVel = player.vel.x * rx + player.vel.y * ry + player.vel.z * rz;
+          if (radialVel > 0) {
+            // Remove outward radial velocity so motion curves cleanly into a pendulum arc
+            player.vel.x -= rx * radialVel;
+            player.vel.y -= ry * radialVel;
+            player.vel.z -= rz * radialVel;
+
+            // Slingshot conversion: redirect 65% of outward energy tangentially along trajectory
+            const tanSpeed = Math.hypot(player.vel.x, player.vel.y, player.vel.z);
+            if (tanSpeed > 0.05) {
+              const boostFactor = (radialVel * 0.65) / tanSpeed;
+              player.vel.x += player.vel.x * boostFactor;
+              player.vel.y += player.vel.y * boostFactor;
+              player.vel.z += player.vel.z * boostFactor;
+            }
+          }
+          // Elastic cable tension if cable is stretched
+          const stretch = dist - currentRope;
+          if (stretch > 0) {
+            const tensionForce = stretch * GRAPPLE_TENSION_STIFFNESS;
+            player.vel.x += nx * tensionForce * dt;
+            player.vel.y += ny * tensionForce * dt;
+            player.vel.z += nz * tensionForce * dt;
+          }
+        }
+
+        // Active inward motorized winch pull with upward assist (in-between responsive pull)
+        const pullAccel = GRAPPLE_PULL_ACCEL * pullScale;
+        player.vel.x += nx * pullAccel * dt;
+        player.vel.y += (ny * pullAccel + GRAPPLE_UP_ASSIST) * dt;
+        player.vel.z += nz * pullAccel * dt;
+
+        // Tangential air-strafe steering influence: steer and pump swing arc
+        if (wishLen > 0.001) {
+          const wishRadial = wishX * rx + wishZ * rz;
+          const tanWishX = wishX - rx * wishRadial;
+          const tanWishZ = wishZ - rz * wishRadial;
+          player.vel.x += tanWishX * 18.0 * dt;
+          player.vel.z += tanWishZ * 18.0 * dt;
+        }
 
         // Cap total speed cleanly
         const totalSpeed = Math.hypot(player.vel.x, player.vel.y, player.vel.z);
@@ -717,9 +785,9 @@ export function stepPlayerPhysics(
     }
   }
 
-  // Safety floor clamp at y = 0
-  if (player.pos.y < 0 || (player.pos.y === 0 && player.vel.y <= 0)) {
-    player.pos.y = 0;
+  // Safety floor clamp at minFloorY (supports negative underground levels like Map C)
+  if (player.pos.y < minFloorY || (player.pos.y === minFloorY && player.vel.y <= 0)) {
+    player.pos.y = minFloorY;
     if (player.vel.y < 0) player.vel.y = 0;
     newGrounded = true;
   }

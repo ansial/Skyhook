@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eye, Pause, RotateCcw, Settings, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { Check, Eye, Pause, RotateCcw, Settings, SkipForward, Trophy, Volume2, VolumeX } from 'lucide-react';
 import { formatControlCode } from '../game/controls';
 import { useLanguage } from '../game/LanguageContext';
-import { HudSnapshot } from '../game/types';
+import { computeCrosshairGap, HudSnapshot } from '../game/types';
 import { LeaderboardTable } from './LeaderboardTable';
 import { MobileControlsOverlay } from './MobileControlsOverlay';
 
@@ -11,6 +11,9 @@ interface GameHudProps {
   onPause: () => void;
   onRestart: () => void;
   onToggleMute: () => void;
+  onSkipTutorialStep?: () => void;
+  onExitTutorial?: () => void;
+  onPlaySingleplayerFromTutorial?: () => void;
   onTouchMove: (x: number, y: number) => void;
   onTouchLookDelta: (dx: number, dy: number) => void;
   onTouchFire: () => void;
@@ -29,11 +32,29 @@ function formatTime(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function localizeCallout(rawText: string, t: (k: string, p?: Record<string, string | number>) => string): string {
+  if (!rawText) return '';
+  if (rawText === 'SHIELDED') return t('callout_shielded');
+  if (rawText === 'REDEPLOYED') return t('callout_redeployed');
+  if (rawText === 'GRAPPLE SNIPE') return t('callout_grapple_snipe');
+  if (rawText === 'AIRBORNE HEADSHOT') return t('callout_airborne_headshot');
+  const hitMatch = rawText.match(/^HIT -(\d+) HP$/);
+  if (hitMatch) return t('callout_hit_damage', { dmg: hitMatch[1] });
+  const hsMatch = rawText.match(/^HEADSHOT KILL(\s*\(.*?\))?$/);
+  if (hsMatch) return t('callout_headshot_kill', { heal: hsMatch[1] ? ` ${hsMatch[1]}` : '' });
+  const streakMatch = rawText.match(/^KILL · STREAK (\d+)(\s*\(.*?\))?$/);
+  if (streakMatch) return t('callout_kill_streak', { streak: streakMatch[1], heal: streakMatch[2] ? ` ${streakMatch[2]}` : '' });
+  return rawText;
+}
+
 export const GameHud: React.FC<GameHudProps> = ({
   hud,
   onPause,
   onRestart,
   onToggleMute,
+  onSkipTutorialStep,
+  onExitTutorial,
+  onPlaySingleplayerFromTutorial,
   onTouchMove,
   onTouchLookDelta,
   onTouchFire,
@@ -76,8 +97,15 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   const hpPct = Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100));
   const ghostPct = Math.max(0, Math.min(100, (ghostHp / hud.maxHp) * 100));
-  const postureGapOffset = hud.sliding ? 3.5 : hud.crouching ? -2.2 : 0;
-  const crosshairGap = Math.max(4, Math.min(24, 6 + hud.speed * 0.45 + postureGapOffset));
+  const crosshairGap = computeCrosshairGap(
+    hud.crosshairSettings,
+    hud.speed,
+    hud.grappleActive,
+    hud.crouching,
+    hud.sliding
+  );
+  const crosshairStyle = hud.crosshairSettings.style;
+  const crosshairDotColor = hud.crosshairSettings.dotColor;
 
   return (
     <div
@@ -191,7 +219,13 @@ export const GameHud: React.FC<GameHudProps> = ({
             />
           </svg>
           <div className="fixed bottom-[8%] left-1/2 -translate-x-1/2 text-xs font-mono-hud text-sky-300 tracking-widest hud-text-shadow">
-            2.0x OPTIC · {hud.boltReady ? 'CHAMBERED' : hud.reloading ? 'RELOADING' : 'CYCLING'}
+            {t('hud_optic_info', {
+              status: hud.boltReady
+                ? t('hud_status_chambered')
+                : hud.reloading
+                  ? t('hud_reloading')
+                  : t('hud_status_cycling'),
+            })}
           </div>
         </div>
       )}
@@ -200,33 +234,89 @@ export const GameHud: React.FC<GameHudProps> = ({
       {!hud.scoped && !isSpectator && (
         <div
           className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+          data-testid="hud-crosshair"
+          data-crosshair-style={crosshairStyle}
+          data-crosshair-gap={crosshairGap}
           aria-hidden="true"
         >
           {/* Center dot */}
           <div
-            className="w-1.5 h-1.5 rounded-full"
+            data-testid="hud-crosshair-dot"
+            className={`${crosshairStyle === 'dot' ? 'w-2 h-2' : 'w-1.5 h-1.5'} rounded-full`}
             style={{
-              backgroundColor: hud.boltReady ? '#f8fafc' : '#94a3b8',
-              boxShadow: '0 0 4px rgba(15, 23, 42, 0.9)',
+              backgroundColor: crosshairDotColor,
+              opacity: hud.boltReady ? 1 : 0.65,
+              boxShadow: '0 0 0 1px rgba(15, 23, 42, 0.9), 0 0 4px rgba(15, 23, 42, 0.9)',
             }}
           />
-          {/* 4 dynamic ticks */}
-          <div
-            className="absolute left-1/2 -translate-x-1/2 w-[2px] h-2.5 bg-white/90"
-            style={{ bottom: `${crosshairGap}px`, boxShadow: '0 0 3px rgba(0,0,0,0.8)' }}
-          />
-          <div
-            className="absolute left-1/2 -translate-x-1/2 w-[2px] h-2.5 bg-white/90"
-            style={{ top: `${crosshairGap}px`, boxShadow: '0 0 3px rgba(0,0,0,0.8)' }}
-          />
-          <div
-            className="absolute top-1/2 -translate-y-1/2 h-[2px] w-2.5 bg-white/90"
-            style={{ right: `${crosshairGap}px`, boxShadow: '0 0 3px rgba(0,0,0,0.8)' }}
-          />
-          <div
-            className="absolute top-1/2 -translate-y-1/2 h-[2px] w-2.5 bg-white/90"
-            style={{ left: `${crosshairGap}px`, boxShadow: '0 0 3px rgba(0,0,0,0.8)' }}
-          />
+
+          {/* Classic 4-way ticks */}
+          {crosshairStyle === 'classic' && (
+            <>
+              <div
+                className="absolute left-1/2 -translate-x-1/2 w-[2px] h-2.5 bg-white/95"
+                style={{ bottom: `${crosshairGap}px`, boxShadow: '0 0 3px rgba(0,0,0,0.85)' }}
+              />
+              <div
+                className="absolute left-1/2 -translate-x-1/2 w-[2px] h-2.5 bg-white/95"
+                style={{ top: `${crosshairGap}px`, boxShadow: '0 0 3px rgba(0,0,0,0.85)' }}
+              />
+              <div
+                className="absolute top-1/2 -translate-y-1/2 h-[2px] w-2.5 bg-white/95"
+                style={{ right: `${crosshairGap}px`, boxShadow: '0 0 3px rgba(0,0,0,0.85)' }}
+              />
+              <div
+                className="absolute top-1/2 -translate-y-1/2 h-[2px] w-2.5 bg-white/95"
+                style={{ left: `${crosshairGap}px`, boxShadow: '0 0 3px rgba(0,0,0,0.85)' }}
+              />
+            </>
+          )}
+
+          {/* T-Shape (left, right, bottom ticks — clear upper sightline) */}
+          {crosshairStyle === 't-shape' && (
+            <>
+              <div
+                className="absolute left-1/2 -translate-x-1/2 w-[2px] h-2.5 bg-white/95"
+                style={{ top: `${crosshairGap}px`, boxShadow: '0 0 3px rgba(0,0,0,0.85)' }}
+              />
+              <div
+                className="absolute top-1/2 -translate-y-1/2 h-[2px] w-2.5 bg-white/95"
+                style={{ right: `${crosshairGap}px`, boxShadow: '0 0 3px rgba(0,0,0,0.85)' }}
+              />
+              <div
+                className="absolute top-1/2 -translate-y-1/2 h-[2px] w-2.5 bg-white/95"
+                style={{ left: `${crosshairGap}px`, boxShadow: '0 0 3px rgba(0,0,0,0.85)' }}
+              />
+            </>
+          )}
+
+          {/* Dynamic Circle */}
+          {crosshairStyle === 'circle' && (
+            <div
+              className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.8px] border-white/90"
+              style={{
+                width: `${Math.round((crosshairGap + 4) * 2)}px`,
+                height: `${Math.round((crosshairGap + 4) * 2)}px`,
+                boxShadow: '0 0 3px rgba(0,0,0,0.75)',
+              }}
+            />
+          )}
+
+          {/* Diagonal X-Mark */}
+          {crosshairStyle === 'x-mark' && (
+            <>
+              {[-45, 45, 135, -135].map((deg) => (
+                <div
+                  key={deg}
+                  className="absolute left-1/2 top-1/2 w-[2px] h-2.5 bg-white/95 origin-bottom"
+                  style={{
+                    transform: `translate(-50%, -100%) rotate(${deg}deg) translateY(-${crosshairGap}px)`,
+                    boxShadow: '0 0 3px rgba(0,0,0,0.85)',
+                  }}
+                />
+              ))}
+            </>
+          )}
 
           {/* Grapple Prompt / Active Lock Diamond below reticle */}
           {(hud.grappleActive || hud.grappleCanAttach) && (
@@ -241,10 +331,12 @@ export const GameHud: React.FC<GameHudProps> = ({
               </svg>
               <span className="font-mono-hud text-[10px] font-bold tracking-wider text-sky-300 hud-text-shadow">
                 {hud.grappleActive
-                  ? 'TETHERED'
+                  ? t('hud_tethered')
                   : hud.mobileControlsActive
-                    ? 'HOLD HOOK'
-                    : `${formatControlCode(hud.controls.jumpGrapple).toUpperCase()} GRAPPLE`}
+                    ? t('hud_hold_hook')
+                    : t('hud_key_grapple', {
+                        key: formatControlCode(hud.controls.jumpGrapple).toUpperCase(),
+                      })}
               </span>
             </div>
           )}
@@ -282,7 +374,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <>
                 <div>
                   <div className="text-[10px] font-bold tracking-widest uppercase text-sky-300">
-                    {hud.localTeam === 'blue' ? 'Blue (You)' : 'Blue'}
+                    {hud.localTeam === 'blue' ? t('hud_blue_you') : t('mp_blue_squad')}
                   </div>
                   <div className="font-mono-hud text-xl sm:text-2xl font-extrabold leading-none text-white mt-0.5">
                     <span data-testid="hud-eliminations">{hud.blueTeamKills}</span>
@@ -305,7 +397,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
                 <div className="text-right">
                   <div className="text-[10px] font-bold tracking-widest uppercase text-rose-300">
-                    {hud.localTeam === 'red' ? 'Red (You)' : 'Red'}
+                    {hud.localTeam === 'red' ? t('hud_red_you') : t('mp_red_squad')}
                   </div>
                   <div
                     data-testid="hud-opponent-kills"
@@ -319,7 +411,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <>
                 <div>
                   <div className="text-[10px] font-bold tracking-widest uppercase text-sky-300">
-                    {isSpectator ? 'Leader' : 'You'}
+                    {isSpectator ? t('results_leader') : t('results_you')}
                   </div>
                   <div className="font-mono-hud text-xl sm:text-2xl font-extrabold leading-none text-white mt-0.5">
                     <span data-testid="hud-eliminations">{hud.eliminations}</span>
@@ -342,7 +434,8 @@ export const GameHud: React.FC<GameHudProps> = ({
 
                 <div className="text-right">
                   <div className="text-[10px] font-bold tracking-widest uppercase text-rose-300 max-w-[74px] sm:max-w-[92px] truncate">
-                    {hud.duelOpponentName || (hud.multiplayerMode === 'ffa' ? 'Top Rival' : 'Opponent')}
+                    {hud.duelOpponentName ||
+                      (hud.multiplayerMode === 'ffa' ? t('hud_top_rival') : t('results_opponent'))}
                   </div>
                   <div
                     data-testid="hud-opponent-kills"
@@ -356,7 +449,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
             <div className="hidden sm:block border-l border-slate-700/75 pl-3">
               <div className="text-[10px] font-bold tracking-widest uppercase text-slate-400">
-                Room
+                {t('hud_room')}
               </div>
               <div className="font-mono-hud text-xs font-bold text-amber-400 tracking-wider mt-0.5">
                 {hud.duelRoomCode}
@@ -442,8 +535,160 @@ export const GameHud: React.FC<GameHudProps> = ({
         )}
       </div>
 
+      {/* === INTERACTIVE TUTORIAL OBJECTIVE BANNER === */}
+      {hud.matchMode === 'tutorial' && hud.tutorial.active && !hud.tutorial.completed && (() => {
+        const stepId = hud.tutorial.stepId;
+        const wKey = formatControlCode(hud.controls.moveForward).toUpperCase();
+        const aKey = formatControlCode(hud.controls.moveLeft).toUpperCase();
+        const sKey = formatControlCode(hud.controls.moveBackward).toUpperCase();
+        const dKey = formatControlCode(hud.controls.moveRight).toUpperCase();
+        const actionKeyMap: Record<string, string> = {
+          jump: formatControlCode(hud.controls.jumpGrapple).toUpperCase(),
+          slide: formatControlCode(hud.controls.crouchSlide).toUpperCase(),
+          grapple: formatControlCode(hud.controls.jumpGrapple).toUpperCase(),
+          scope: formatControlCode(hud.controls.scope).toUpperCase(),
+          shoot: formatControlCode(hud.controls.shoot).toUpperCase(),
+          reload: formatControlCode(hud.controls.reload).toUpperCase(),
+        };
+        const descText = hud.mobileControlsActive
+          ? t(`tutorial_${stepId}_touch`)
+          : stepId === 'walk'
+            ? t('tutorial_walk_desc', { w: wKey, a: aKey, s: sKey, d: dKey })
+            : t(`tutorial_${stepId}_desc`, { key: actionKeyMap[stepId] ?? '' });
+
+        return (
+          <div
+            data-testid="tutorial-objective-banner"
+            data-tutorial-step={stepId}
+            className="fixed top-3 left-1/2 -translate-x-1/2 z-20 w-[min(460px,calc(100vw-160px))] bg-slate-950/92 border border-amber-400/60 rounded-md px-3.5 py-2.5 shadow-xl pointer-events-auto"
+          >
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <div className="flex items-center gap-2">
+                <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-mono-hud text-[10px] font-extrabold uppercase tracking-wider">
+                  {t('tutorial_badge')}
+                </span>
+                <span className="font-mono-hud text-[11px] font-bold text-sky-300 uppercase tracking-wider">
+                  {t('tutorial_step_counter', {
+                    current: hud.tutorial.stepIndex + 1,
+                    total: hud.tutorial.totalSteps,
+                  })}
+                </span>
+              </div>
+              {onSkipTutorialStep && (
+                <button
+                  type="button"
+                  data-testid="tutorial-skip-button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onSkipTutorialStep();
+                  }}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] font-mono-hud font-bold uppercase text-slate-200 cursor-pointer"
+                >
+                  <span>{t('tutorial_skip_step')}</span>
+                  <SkipForward className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            <div className="font-display text-lg sm:text-xl font-extrabold uppercase tracking-wide text-white leading-tight">
+              {t(`tutorial_${stepId}_title`)}
+            </div>
+            <p className="text-xs sm:text-sm text-slate-200 mt-0.5 leading-snug">
+              {descText}
+            </p>
+
+            {/* Live W A S D keycaps during Walk step */}
+            {stepId === 'walk' && !hud.mobileControlsActive && (
+              <div className="flex items-center gap-1.5 mt-2">
+                {(
+                  [
+                    { label: wKey, done: hud.tutorial.walkKeys.w },
+                    { label: aKey, done: hud.tutorial.walkKeys.a },
+                    { label: sKey, done: hud.tutorial.walkKeys.s },
+                    { label: dKey, done: hud.tutorial.walkKeys.d },
+                  ] as Array<{ label: string; done: boolean }>
+                ).map((k, idx) => (
+                  <span
+                    key={idx}
+                    className={`px-2 py-0.5 rounded border text-[11px] font-mono-hud font-bold flex items-center gap-1 ${
+                      k.done
+                        ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {k.done && <Check className="w-3 h-3" />}
+                    {k.label}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* Step progress bar for walk or reload */}
+            {(stepId === 'walk' || (stepId === 'reload' && hud.reloading)) && (
+              <div className="h-1.5 w-full bg-slate-900 border border-slate-800 rounded-sm overflow-hidden mt-2">
+                <div
+                  className="h-full bg-amber-400 transition-all duration-75"
+                  style={{ width: `${Math.round(hud.tutorial.progress * 100)}%` }}
+                />
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* === TUTORIAL COMPLETE CARD === */}
+      {hud.matchMode === 'tutorial' && hud.tutorial.completed && (
+        <div
+          data-testid="tutorial-complete-modal"
+          className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 pointer-events-auto"
+        >
+          <div className="w-full max-w-md bg-slate-900 border border-emerald-400/60 rounded-lg p-6 shadow-2xl text-center animate-hud-pop">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs font-mono-hud font-bold uppercase tracking-wider mb-3">
+              <Check className="w-4 h-4" />
+              {t('tutorial_badge')}
+            </div>
+            <h2 className="font-display text-3xl sm:text-4xl font-extrabold uppercase tracking-wide text-white mb-2">
+              {t('tutorial_complete_title')}
+            </h2>
+            <p className="text-sm text-slate-300 mb-6">{t('tutorial_complete_desc')}</p>
+            <div className="flex flex-col gap-2.5">
+              {onPlaySingleplayerFromTutorial && (
+                <button
+                  type="button"
+                  data-testid="tutorial-play-singleplayer"
+                  onClick={onPlaySingleplayerFromTutorial}
+                  className="w-full py-3 px-4 bg-amber-500 hover:bg-amber-400 text-slate-950 font-display text-xl font-bold tracking-wider uppercase rounded-md transition-colors cursor-pointer"
+                >
+                  {t('tutorial_play_singleplayer')}
+                </button>
+              )}
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  data-testid="tutorial-replay-button"
+                  onClick={onRestart}
+                  className="py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-100 font-display text-base font-bold tracking-wider uppercase rounded-md border border-slate-600 transition-colors cursor-pointer"
+                >
+                  {t('tutorial_replay')}
+                </button>
+                {onExitTutorial && (
+                  <button
+                    type="button"
+                    data-testid="tutorial-exit-button"
+                    onClick={onExitTutorial}
+                    className="py-2.5 px-3 bg-slate-800/70 hover:bg-slate-800 text-slate-300 font-display text-base font-bold tracking-wider uppercase rounded-md border border-slate-700 transition-colors cursor-pointer"
+                  >
+                    {t('btn_return_title')}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* === CENTER-TOP CALLOUT (Headshot / Grapple Snipe / Damage) === */}
-      {hud.calloutText && (
+      {hud.calloutText && hud.matchMode !== 'tutorial' && (
         <div
           key={hud.calloutText}
           data-testid="hud-callout"
@@ -461,7 +706,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                       : '#f8fafc',
           }}
         >
-          {hud.calloutText}
+          {localizeCallout(hud.calloutText, t)}
         </div>
       )}
 
@@ -657,10 +902,10 @@ export const GameHud: React.FC<GameHudProps> = ({
           className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-slate-950/85 border border-sky-400/50 rounded-md px-5 py-2.5 text-center shadow-lg"
         >
           <div className="text-[10px] font-bold tracking-widest uppercase text-sky-300">
-            Challenger Queue · Live Spectator
+            {t('hud_spectator_queue_banner')}
           </div>
           <div className="font-mono-hud text-sm font-bold text-white mt-0.5">
-            Watching: {hud.spectatorTargetName || 'Arena'} · Click / Space to Switch Camera
+            {t('hud_spectator_watching', { name: hud.spectatorTargetName || 'Arena' })}
           </div>
         </div>
       )}

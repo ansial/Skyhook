@@ -195,7 +195,8 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
         msg.sniperColorId,
         msg.visibility,
         platform,
-        msg.playerColorId
+        msg.playerColorId,
+        msg.mapId
       );
       roomBrowserSubscribers.delete(client.id);
       sendToClient(client, { type: 'welcome', playerId: res.playerId, room: res.room });
@@ -231,6 +232,21 @@ function handleWsMessage(client: ClientConnection, raw: RawData): void {
 
     case 'set_mode': {
       const res = store.setMode(client.id, msg.mode);
+      if (!res.ok) {
+        sendToClient(client, {
+          type: 'error',
+          code: res.errorCode,
+          message: res.message,
+        });
+        return;
+      }
+      sendRoomSnapshot(res.room);
+      broadcastPublicRooms();
+      break;
+    }
+
+    case 'set_map': {
+      const res = store.setMap(client.id, msg.mapId);
       if (!res.ok) {
         sendToClient(client, {
           type: 'error',

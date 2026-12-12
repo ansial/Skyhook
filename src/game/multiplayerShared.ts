@@ -1,10 +1,7 @@
 import {
-  ARENA_BOXES,
   ARENA_HALF_SIZE,
-  ARENA_RAMPS,
+  getArenaMap,
   getPostureEyeHeight,
-  GRAPPLE_POINTS,
-  PLAYER_EYE_HEIGHT,
 } from './arenaData.ts';
 import {
   MAX_HEALTH,
@@ -16,8 +13,14 @@ import {
   SNIPER_RELOAD_TIME,
 } from './combat.ts';
 import { createInitialPlayer, stepPlayerPhysics } from './physics.ts';
-import { PLAYER_COLOR_SCHEMES, SNIPER_COLOR_SCHEMES } from './types.ts';
+import {
+  DEFAULT_ARENA_MAP_ID,
+  PLAYER_COLOR_SCHEMES,
+  sanitizeArenaMapId,
+  SNIPER_COLOR_SCHEMES,
+} from './types.ts';
 import type {
+  ArenaMapId,
   InputState,
   PlayerColorId,
   PlayerPlatform,
@@ -157,9 +160,10 @@ export const ROOM_MODE_INFO: Record<
 
 export function pickRandomOppositeSpawnPair(
   lastPairIndex?: number,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  pairs: readonly [SpawnPoint, SpawnPoint][] = OPPOSITE_SPAWN_PAIRS
 ): { pairIndex: number; spawns: [SpawnPoint, SpawnPoint] } {
-  const count = OPPOSITE_SPAWN_PAIRS.length;
+  const count = pairs.length;
   let pairIndex = Math.floor(rng() * count) % count;
   if (
     count > 1 &&
@@ -168,7 +172,7 @@ export function pickRandomOppositeSpawnPair(
   ) {
     pairIndex = (pairIndex + 1 + Math.floor(rng() * (count - 1))) % count;
   }
-  const pair = OPPOSITE_SPAWN_PAIRS[pairIndex];
+  const pair = pairs[pairIndex];
   const flip = rng() < 0.5;
   return {
     pairIndex,
@@ -224,6 +228,7 @@ export interface MultiplayerKillEvent {
 export interface PublicRoomSummary {
   code: string;
   mode: RoomMode;
+  mapId: ArenaMapId;
   status: RoomStatus;
   visibility: RoomVisibility;
   platform: PlayerPlatform;
@@ -236,6 +241,7 @@ export interface PublicRoomSummary {
 export interface MultiplayerRoomSnapshot {
   code: string;
   mode: RoomMode;
+  mapId: ArenaMapId;
   status: RoomStatus;
   visibility: RoomVisibility;
   platform: PlayerPlatform;
@@ -264,6 +270,7 @@ export type ClientWsMessage =
       playerColorId?: PlayerColorId;
       visibility?: RoomVisibility;
       platform?: PlayerPlatform;
+      mapId?: ArenaMapId;
       clientToken?: string;
     }
   | {
@@ -276,6 +283,7 @@ export type ClientWsMessage =
       clientToken?: string;
     }
   | { type: 'set_mode'; mode: RoomMode }
+  | { type: 'set_map'; mapId: ArenaMapId }
   | { type: 'set_visibility'; visibility: RoomVisibility }
   | { type: 'subscribe_rooms'; platform?: PlayerPlatform }
   | { type: 'unsubscribe_rooms' }
@@ -525,6 +533,7 @@ const EMPTY_PAUSED_INPUT: InputState = {
 interface InternalRoom {
   code: string;
   mode: RoomMode;
+  mapId: ArenaMapId;
   status: RoomStatus;
   visibility: RoomVisibility;
   platform: PlayerPlatform;
@@ -654,14 +663,17 @@ export class MultiplayerRoomStore {
     sniperColorId?: SniperColorId,
     rawVisibility?: RoomVisibility,
     rawPlatform?: PlayerPlatform,
-    _playerColorId?: PlayerColorId
+    _playerColorId?: PlayerColorId,
+    rawMapId?: ArenaMapId
   ): RoomJoinedResult {
     if (this.playerToRoom.has(playerId)) {
       this.leaveRoom(playerId);
     }
 
     const code = generateRoomCode(new Set(this.rooms.keys()));
-    const spawn = DUEL_SPAWNS[0];
+    const mapId = sanitizeArenaMapId(rawMapId ?? DEFAULT_ARENA_MAP_ID);
+    const mapDef = getArenaMap(mapId);
+    const spawn = mapDef.duelSpawns[0];
     const assignedColor = this.pickRandomAvailablePlayerColor(new Set());
     const player = this.makePlayer(
       playerId,
@@ -677,6 +689,7 @@ export class MultiplayerRoomStore {
     const room: InternalRoom = {
       code,
       mode: '1v1',
+      mapId,
       status: 'lobby',
       visibility: sanitizeRoomVisibility(rawVisibility),
       platform: sanitizePlayerPlatform(rawPlatform),
@@ -748,6 +761,7 @@ export class MultiplayerRoomStore {
       list.push({
         code: room.code,
         mode: room.mode,
+        mapId: room.mapId,
         status: room.status,
         visibility: room.visibility,
         platform: room.platform,
@@ -826,22 +840,23 @@ export class MultiplayerRoomStore {
       this.leaveRoom(playerId);
     }
 
+    const mapDef = getArenaMap(room.mapId);
     let role: RoomRole = 'duelist';
     let team: TeamId | null = null;
     let slotIndex = room.players.size;
-    let spawn: SpawnPoint = DUEL_SPAWNS[1];
+    let spawn: SpawnPoint = mapDef.duelSpawns[1];
 
     if (room.mode === '1v1') {
       if (!room.duelistIds[0]) {
         role = 'duelist';
         slotIndex = 0;
         room.duelistIds[0] = playerId;
-        spawn = DUEL_SPAWNS[0];
+        spawn = mapDef.duelSpawns[0];
       } else if (!room.duelistIds[1]) {
         role = 'duelist';
         slotIndex = 1;
         room.duelistIds[1] = playerId;
-        spawn = DUEL_SPAWNS[1];
+        spawn = mapDef.duelSpawns[1];
       } else {
         role = 'spectator';
         slotIndex = room.spectatorQueueIds.length;
@@ -854,7 +869,7 @@ export class MultiplayerRoomStore {
     } else {
       role = 'duelist';
       team = null;
-      spawn = FFA_SPAWNS[slotIndex % FFA_SPAWNS.length];
+      spawn = mapDef.ffaSpawns[slotIndex % mapDef.ffaSpawns.length];
     }
 
     const takenColors = new Set<PlayerColorId>();
@@ -927,6 +942,41 @@ export class MultiplayerRoomStore {
 
     this.reorganizePlayersForMode(room, true);
 
+    return { ok: true, room: this.toSnapshot(room) };
+  }
+
+  public setMap(
+    playerId: string,
+    rawMapId: unknown
+  ): { ok: true; room: MultiplayerRoomSnapshot } | RoomActionError {
+    const room = this.getRoomByPlayer(playerId);
+    if (!room) {
+      return { ok: false, errorCode: 'NOT_IN_ROOM', message: 'You are not in a room.' };
+    }
+    if (room.hostId !== playerId) {
+      return {
+        ok: false,
+        errorCode: 'HOST_ONLY',
+        message: 'Only the room host can change the arena map.',
+      };
+    }
+    if (room.status !== 'lobby') {
+      return {
+        ok: false,
+        errorCode: 'MATCH_IN_PROGRESS',
+        message: 'Arena map can only be changed in the lobby.',
+      };
+    }
+    if (rawMapId !== 'a' && rawMapId !== 'b' && rawMapId !== 'c') {
+      return {
+        ok: false,
+        errorCode: 'INVALID_MAP',
+        message: 'Invalid arena map selected.',
+      };
+    }
+
+    room.mapId = rawMapId;
+    this.reorganizePlayersForMode(room, false);
     return { ok: true, room: this.toSnapshot(room) };
   }
 
@@ -1016,12 +1066,13 @@ export class MultiplayerRoomStore {
             const promotedId = room.spectatorQueueIds.shift()!;
             const promoted = room.players.get(promotedId);
             if (promoted) {
+              const mapDef = getArenaMap(room.mapId);
               room.duelistIds[slotLeft] = promotedId;
               promoted.role = 'duelist';
               promoted.team = null;
               promoted.slotIndex = slotLeft;
-              this.resetPlayerForMatch(promoted, DUEL_SPAWNS[slotLeft], true);
-              respawnedPlayer = { playerId: promotedId, spawn: DUEL_SPAWNS[slotLeft] };
+              this.resetPlayerForMatch(promoted, mapDef.duelSpawns[slotLeft], true);
+              respawnedPlayer = { playerId: promotedId, spawn: mapDef.duelSpawns[slotLeft] };
             }
           } else {
             const remainingId = room.duelistIds[slotLeft === 0 ? 1 : 0];
@@ -1186,7 +1237,8 @@ export class MultiplayerRoomStore {
       room.winnerTeam = null;
       room.winReason = null;
 
-      const pick = pickRandomOppositeSpawnPair(undefined, this.rng);
+      const mapDef = getArenaMap(room.mapId);
+      const pick = pickRandomOppositeSpawnPair(undefined, this.rng, mapDef.oppositeSpawnPairs);
       room.lastSpawnPairIndex = pick.pairIndex;
       this.resetPlayerForMatch(d0, pick.spawns[0], false);
       this.resetPlayerForMatch(d1, pick.spawns[1], false);
@@ -1253,6 +1305,7 @@ export class MultiplayerRoomStore {
     room.winnerTeam = null;
     room.winReason = null;
 
+    const mapDef = getArenaMap(room.mapId);
     let blueIdx = 0;
     let redIdx = 0;
     let ffaIdx = 0;
@@ -1261,16 +1314,16 @@ export class MultiplayerRoomStore {
       let spawn: SpawnPoint;
       if (room.mode === 'tdm') {
         if (p.team === 'red') {
-          spawn = TDM_RED_SPAWNS[redIdx % TDM_RED_SPAWNS.length];
+          spawn = mapDef.tdmRedSpawns[redIdx % mapDef.tdmRedSpawns.length];
           redIdx += 1;
         } else {
           p.team = 'blue';
-          spawn = TDM_BLUE_SPAWNS[blueIdx % TDM_BLUE_SPAWNS.length];
+          spawn = mapDef.tdmBlueSpawns[blueIdx % mapDef.tdmBlueSpawns.length];
           blueIdx += 1;
         }
       } else {
         p.team = null;
-        spawn = FFA_SPAWNS[ffaIdx % FFA_SPAWNS.length];
+        spawn = mapDef.ffaSpawns[ffaIdx % mapDef.ffaSpawns.length];
         ffaIdx += 1;
       }
       this.resetPlayerForMatch(p, spawn, false);
@@ -1356,9 +1409,10 @@ export class MultiplayerRoomStore {
     if (!isFiniteVec3(payload.pos) || !isFiniteVec3(payload.vel)) return;
     if (!Number.isFinite(payload.yaw) || !Number.isFinite(payload.pitch)) return;
 
+    const mapDef = getArenaMap(room.mapId);
     const bound = ARENA_HALF_SIZE - 0.5;
     const nx = clamp(payload.pos.x, -bound, bound);
-    const ny = clamp(payload.pos.y, 0, 65);
+    const ny = clamp(payload.pos.y, mapDef.minFloorY - 1, mapDef.maxSkyY);
     const nz = clamp(payload.pos.z, -bound, bound);
     const nvx = clamp(payload.vel.x, -60, 60);
     const nvy = clamp(payload.vel.y, -60, 60);
@@ -1398,7 +1452,7 @@ export class MultiplayerRoomStore {
     player.lastMotionAtMs = nowMs;
     if (ngrapple && isFiniteVec3(payload.grapplePoint)) {
       const gx = clamp(payload.grapplePoint.x, -ARENA_HALF_SIZE, ARENA_HALF_SIZE);
-      const gy = clamp(payload.grapplePoint.y, 0, 65);
+      const gy = clamp(payload.grapplePoint.y, mapDef.minFloorY - 1, mapDef.maxSkyY);
       const gz = clamp(payload.grapplePoint.z, -ARENA_HALF_SIZE, ARENA_HALF_SIZE);
       if (!player.grapplePoint) {
         player.grapplePoint = { x: gx, y: gy, z: gz };
@@ -1539,7 +1593,8 @@ export class MultiplayerRoomStore {
       });
     }
 
-    const hit = resolveTargetRayHit(eyeOrigin, aimDir, candidates, ARENA_BOXES);
+    const mapDef = getArenaMap(room.mapId);
+    const hit = resolveTargetRayHit(eyeOrigin, aimDir, candidates, mapDef.boxes);
     const target = hit.targetId ? room.players.get(hit.targetId) : undefined;
 
     if (!hit.targetId || !target) {
@@ -1690,12 +1745,17 @@ export class MultiplayerRoomStore {
     };
   }
 
-  private stepPausedPlayerGravity(player: InternalPlayer, dt: number): boolean {
+  private stepPausedPlayerGravity(
+    room: InternalRoom,
+    player: InternalPlayer,
+    dt: number
+  ): boolean {
+    const mapDef = getArenaMap(room.mapId);
     player.grappleActive = false;
     player.grapplePoint = null;
     player.scoped = false;
     if (
-      player.pos.y <= 0 &&
+      player.pos.y <= mapDef.minFloorY &&
       Math.abs(player.vel.x) < 0.01 &&
       Math.abs(player.vel.y) < 0.01 &&
       Math.abs(player.vel.z) < 0.01
@@ -1721,10 +1781,11 @@ export class MultiplayerRoomStore {
       stepPlayerPhysics(
         temp,
         EMPTY_PAUSED_INPUT,
-        ARENA_BOXES,
-        ARENA_RAMPS,
-        GRAPPLE_POINTS,
-        subDt
+        mapDef.boxes,
+        mapDef.ramps,
+        mapDef.grapplePoints,
+        subDt,
+        mapDef.minFloorY
       );
     }
 
@@ -1760,7 +1821,12 @@ export class MultiplayerRoomStore {
       room.roundResetTimer -= dt;
       if (room.roundResetTimer <= 0) {
         room.roundResetTimer = 0;
-        const pick = pickRandomOppositeSpawnPair(room.lastSpawnPairIndex, this.rng);
+        const mapDef = getArenaMap(room.mapId);
+        const pick = pickRandomOppositeSpawnPair(
+          room.lastSpawnPairIndex,
+          this.rng,
+          mapDef.oppositeSpawnPairs
+        );
         room.lastSpawnPairIndex = pick.pairIndex;
 
         const d0 = room.duelistIds[0] ? room.players.get(room.duelistIds[0]) : undefined;
@@ -1799,7 +1865,7 @@ export class MultiplayerRoomStore {
         }
 
         if (p.alive && p.paused && (p.lastMotionAtMs === 0 || nowMs - p.lastMotionAtMs >= 90)) {
-          if (this.stepPausedPlayerGravity(p, dt)) {
+          if (this.stepPausedPlayerGravity(room, p, dt)) {
             room.motionDirty = true;
           }
         }
@@ -1973,31 +2039,33 @@ export class MultiplayerRoomStore {
   }
 
   private pickSpawnForPlayer(
-    _room: InternalRoom,
+    room: InternalRoom,
     team: TeamId | null,
     index: number
   ): SpawnPoint {
+    const mapDef = getArenaMap(room.mapId);
     if (team === 'blue') {
-      return TDM_BLUE_SPAWNS[index % TDM_BLUE_SPAWNS.length];
+      return mapDef.tdmBlueSpawns[index % mapDef.tdmBlueSpawns.length];
     }
     if (team === 'red') {
-      return TDM_RED_SPAWNS[index % TDM_RED_SPAWNS.length];
+      return mapDef.tdmRedSpawns[index % mapDef.tdmRedSpawns.length];
     }
-    return FFA_SPAWNS[index % FFA_SPAWNS.length];
+    return mapDef.ffaSpawns[index % mapDef.ffaSpawns.length];
   }
 
   private pickRespawnPoint(room: InternalRoom, player: InternalPlayer): SpawnPoint {
+    const mapDef = getArenaMap(room.mapId);
     if (room.mode === '1v1') {
       const slot = room.duelistIds[0] === player.id ? 0 : 1;
-      return DUEL_SPAWNS[slot];
+      return mapDef.duelSpawns[slot];
     }
 
     const pool =
       room.mode === 'tdm'
         ? player.team === 'red'
-          ? TDM_RED_SPAWNS
-          : TDM_BLUE_SPAWNS
-        : FFA_SPAWNS;
+          ? mapDef.tdmRedSpawns
+          : mapDef.tdmBlueSpawns
+        : mapDef.ffaSpawns;
 
     // Pick spawn with greatest minimum distance to alive opponents
     let bestSpawn = pool[Math.floor(this.rng() * pool.length) % pool.length];
@@ -2021,6 +2089,7 @@ export class MultiplayerRoomStore {
   }
 
   private reorganizePlayersForMode(room: InternalRoom, resetReadyAndStats: boolean): void {
+    const mapDef = getArenaMap(room.mapId);
     const allPlayers = Array.from(room.players.values());
     if (room.mode === '1v1') {
       const preservedDuelists = room.duelistIds
@@ -2037,10 +2106,10 @@ export class MultiplayerRoomStore {
         p.team = null;
         if (resetReadyAndStats) p.ready = false;
         if (room.duelistIds[0] === p.id) {
-          this.resetPlayerForMatch(p, DUEL_SPAWNS[0], !resetReadyAndStats);
+          this.resetPlayerForMatch(p, mapDef.duelSpawns[0], !resetReadyAndStats);
           p.respawnShieldTimer = 0;
         } else if (room.duelistIds[1] === p.id) {
-          this.resetPlayerForMatch(p, DUEL_SPAWNS[1], !resetReadyAndStats);
+          this.resetPlayerForMatch(p, mapDef.duelSpawns[1], !resetReadyAndStats);
           p.respawnShieldTimer = 0;
         } else {
           p.role = 'spectator';
@@ -2065,7 +2134,7 @@ export class MultiplayerRoomStore {
       allPlayers.forEach((p, idx) => {
         p.team = null;
         if (resetReadyAndStats) p.ready = false;
-        const spawn = FFA_SPAWNS[idx % FFA_SPAWNS.length];
+        const spawn = mapDef.ffaSpawns[idx % mapDef.ffaSpawns.length];
         this.resetPlayerForMatch(p, spawn, !resetReadyAndStats);
         p.respawnShieldTimer = 0;
       });
@@ -2243,6 +2312,7 @@ export class MultiplayerRoomStore {
     return {
       code: room.code,
       mode: room.mode,
+      mapId: room.mapId,
       status: room.status,
       visibility: room.visibility,
       platform: room.platform,

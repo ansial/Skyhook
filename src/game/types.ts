@@ -134,6 +134,11 @@ export interface BotEntity {
   strafeTimer: number;
   hasLineOfSight: boolean;
   spawnAnimTimer: number;
+  roamTarget?: Vec3 | null;
+  roamTimer?: number;
+  stridePhase?: number;
+  chasing?: boolean;
+  recoilKick?: number;
 }
 
 export interface KillFeedEntry {
@@ -359,7 +364,13 @@ export type MapColorId =
   | 'grey'
   | 'dark-blue'
   | 'green'
-  | 'orange';
+  | 'orange'
+  | 'crimson'
+  | 'violet'
+  | 'cyan'
+  | 'sandstone'
+  | 'teal'
+  | 'gold';
 
 export const DEFAULT_MAP_COLOR_ID: MapColorId = 'black';
 
@@ -392,6 +403,7 @@ export interface MapColorScheme {
   plinth: number;
   skylineMonolith: number;
   skylineRidge: number;
+  skylineAccent: number;
   sky: number;
   fog: number;
   swatchHex: string;
@@ -422,6 +434,7 @@ export const MAP_COLOR_SCHEMES: MapColorScheme[] = [
     plinth: 0x64748b,
     skylineMonolith: 0x9aa8bc,
     skylineRidge: 0xb0bccd,
+    skylineAccent: 0x0284c7,
     sky: 0xc8dcf0,
     fog: 0xc8dcf0,
     swatchHex: '#f8fafc',
@@ -450,6 +463,7 @@ export const MAP_COLOR_SCHEMES: MapColorScheme[] = [
     plinth: 0x334155,
     skylineMonolith: 0x202734,
     skylineRidge: 0x2a3342,
+    skylineAccent: 0x38bdf8,
     sky: 0x1d2534,
     fog: 0x1d2534,
     swatchHex: '#151820',
@@ -478,6 +492,7 @@ export const MAP_COLOR_SCHEMES: MapColorScheme[] = [
     plinth: 0x475569,
     skylineMonolith: 0x6b7585,
     skylineRidge: 0x7b8595,
+    skylineAccent: 0xf59e0b,
     sky: 0x9aa6b8,
     fog: 0x9aa6b8,
     swatchHex: '#8a94a3',
@@ -506,6 +521,7 @@ export const MAP_COLOR_SCHEMES: MapColorScheme[] = [
     plinth: 0x1e3a8a,
     skylineMonolith: 0x0b1647,
     skylineRidge: 0x11205e,
+    skylineAccent: 0x60a5fa,
     sky: 0x0e1d4a,
     fog: 0x0e1d4a,
     swatchHex: '#00072D',
@@ -534,6 +550,7 @@ export const MAP_COLOR_SCHEMES: MapColorScheme[] = [
     plinth: 0x14532d,
     skylineMonolith: 0x2d6a3e,
     skylineRidge: 0x3b7d4e,
+    skylineAccent: 0x4ade80,
     sky: 0xaed4b8,
     fog: 0xaed4b8,
     swatchHex: '#228B22',
@@ -562,9 +579,184 @@ export const MAP_COLOR_SCHEMES: MapColorScheme[] = [
     plinth: 0x7c2d12,
     skylineMonolith: 0xb57236,
     skylineRidge: 0xc7884d,
+    skylineAccent: 0xfbbf24,
     sky: 0xecd5bc,
     fog: 0xecd5bc,
     swatchHex: '#CC7711',
+  },
+  {
+    id: 'crimson',
+    name: 'Crimson',
+    hexLabel: '#991B1B',
+    tileBaseCss: '#7f1d1d',
+    tileGridCss: 'rgba(254, 202, 202, 0.26)',
+    tileHighlightCss: 'rgba(254, 226, 226, 0.16)',
+    tileCrosshairCss: 'rgba(252, 165, 165, 0.48)',
+    styleMainColors: {
+      floor: 0xfff5f5,
+      neutral: 0xfef2f2,
+      south: 0xfff7ed,
+      north: 0xf5f3ff,
+      catwalk: 0xfee2e2,
+      tower: 0xfecaca,
+      accent: 0xfde8e8,
+    },
+    outerGround: 0x3b0a0a,
+    canopyPad: 0xf5c2c2,
+    southInlay: 0xf7dfd0,
+    northInlay: 0xeadbf5,
+    plinth: 0x450a0a,
+    skylineMonolith: 0x5c1414,
+    skylineRidge: 0x6e1d1d,
+    skylineAccent: 0xfb7185,
+    sky: 0x2e0b12,
+    fog: 0x2e0b12,
+    swatchHex: '#991B1B',
+  },
+  {
+    id: 'violet',
+    name: 'Violet',
+    hexLabel: '#5B21B6',
+    tileBaseCss: '#4c1d95',
+    tileGridCss: 'rgba(221, 214, 254, 0.28)',
+    tileHighlightCss: 'rgba(237, 233, 254, 0.18)',
+    tileCrosshairCss: 'rgba(196, 181, 253, 0.5)',
+    styleMainColors: {
+      floor: 0xf8f6ff,
+      neutral: 0xf3efff,
+      south: 0xfdf4ff,
+      north: 0xeef2ff,
+      catwalk: 0xede9fe,
+      tower: 0xddd6fe,
+      accent: 0xe9e4ff,
+    },
+    outerGround: 0x210d47,
+    canopyPad: 0xd1c4f5,
+    southInlay: 0xf0dcf7,
+    northInlay: 0xdbe4ff,
+    plinth: 0x2e1065,
+    skylineMonolith: 0x3b1878,
+    skylineRidge: 0x4c238f,
+    skylineAccent: 0xe879f9,
+    sky: 0x1c1038,
+    fog: 0x1c1038,
+    swatchHex: '#5B21B6',
+  },
+  {
+    id: 'cyan',
+    name: 'Cyan',
+    hexLabel: '#0E7490',
+    tileBaseCss: '#0e7490',
+    tileGridCss: 'rgba(207, 250, 254, 0.3)',
+    tileHighlightCss: 'rgba(236, 254, 255, 0.22)',
+    tileCrosshairCss: 'rgba(165, 243, 252, 0.54)',
+    styleMainColors: {
+      floor: 0xf0fcff,
+      neutral: 0xe8f9fc,
+      south: 0xf4f9fc,
+      north: 0xe0f2fe,
+      catwalk: 0xcffafe,
+      tower: 0xb6e8f2,
+      accent: 0xd8f3f9,
+    },
+    outerGround: 0x083d4d,
+    canopyPad: 0xb6e1ec,
+    southInlay: 0xdcebf2,
+    northInlay: 0xc8e7f9,
+    plinth: 0x164e63,
+    skylineMonolith: 0x155e75,
+    skylineRidge: 0x1f718a,
+    skylineAccent: 0x22d3ee,
+    sky: 0xa5dce8,
+    fog: 0xa5dce8,
+    swatchHex: '#0E7490',
+  },
+  {
+    id: 'sandstone',
+    name: 'Sandstone',
+    hexLabel: '#C29B61',
+    tileBaseCss: '#c29b61',
+    tileGridCss: 'rgba(69, 44, 14, 0.28)',
+    tileHighlightCss: 'rgba(254, 243, 199, 0.26)',
+    tileCrosshairCss: 'rgba(92, 58, 18, 0.46)',
+    styleMainColors: {
+      floor: 0xfdf9f0,
+      neutral: 0xf8f0e0,
+      south: 0xfff3db,
+      north: 0xf2ede4,
+      catwalk: 0xf3e7cf,
+      tower: 0xe6d5b8,
+      accent: 0xefe2ca,
+    },
+    outerGround: 0x876738,
+    canopyPad: 0xdecbb0,
+    southInlay: 0xf2dfc0,
+    northInlay: 0xe4ddd0,
+    plinth: 0x664922,
+    skylineMonolith: 0x9c7946,
+    skylineRidge: 0xb08d58,
+    skylineAccent: 0xf59e0b,
+    sky: 0xf3dfc1,
+    fog: 0xf3dfc1,
+    swatchHex: '#C29B61',
+  },
+  {
+    id: 'teal',
+    name: 'Teal',
+    hexLabel: '#115E59',
+    tileBaseCss: '#115e59',
+    tileGridCss: 'rgba(153, 246, 228, 0.28)',
+    tileHighlightCss: 'rgba(204, 251, 241, 0.18)',
+    tileCrosshairCss: 'rgba(94, 234, 212, 0.5)',
+    styleMainColors: {
+      floor: 0xf0fdfa,
+      neutral: 0xe6faf6,
+      south: 0xf0f9f4,
+      north: 0xe6f6fa,
+      catwalk: 0xccfbf1,
+      tower: 0xb5e8de,
+      accent: 0xd4f5ee,
+    },
+    outerGround: 0x073330,
+    canopyPad: 0xb2dfd6,
+    southInlay: 0xd5ece2,
+    northInlay: 0xcbe8f0,
+    plinth: 0x134e4a,
+    skylineMonolith: 0x194f4b,
+    skylineRidge: 0x22635e,
+    skylineAccent: 0x2dd4bf,
+    sky: 0x14383b,
+    fog: 0x14383b,
+    swatchHex: '#115E59',
+  },
+  {
+    id: 'gold',
+    name: 'Gold',
+    hexLabel: '#B45309',
+    tileBaseCss: '#3b2809',
+    tileGridCss: 'rgba(251, 191, 36, 0.34)',
+    tileHighlightCss: 'rgba(254, 240, 138, 0.2)',
+    tileCrosshairCss: 'rgba(253, 224, 71, 0.52)',
+    styleMainColors: {
+      floor: 0xfffbeb,
+      neutral: 0xfef5d4,
+      south: 0xfff3d6,
+      north: 0xf5f3ea,
+      catwalk: 0xfde68a,
+      tower: 0xf3d478,
+      accent: 0xfce9a4,
+    },
+    outerGround: 0x1c1304,
+    canopyPad: 0xebd79c,
+    southInlay: 0xf7e1ad,
+    northInlay: 0xe5e1d4,
+    plinth: 0x451a03,
+    skylineMonolith: 0x4a3410,
+    skylineRidge: 0x5e4317,
+    skylineAccent: 0xfacc15,
+    sky: 0x241a0b,
+    fog: 0x241a0b,
+    swatchHex: '#B45309',
   },
 ];
 
@@ -596,6 +788,176 @@ export type ControlAction =
   | 'pause';
 
 export type ControlBindings = Record<ControlAction, string>;
+
+export type CrosshairStyle = 'classic' | 'dot' | 'circle' | 't-shape' | 'x-mark';
+
+export interface CrosshairColorPreset {
+  id: string;
+  nameKey: string;
+  hex: string;
+}
+
+export const CROSSHAIR_DOT_COLORS: CrosshairColorPreset[] = [
+  { id: 'white', nameKey: 'color_white', hex: '#f8fafc' },
+  { id: 'cyan', nameKey: 'color_cyan', hex: '#38bdf8' },
+  { id: 'green', nameKey: 'color_green', hex: '#4ade80' },
+  { id: 'amber', nameKey: 'color_amber', hex: '#f59e0b' },
+  { id: 'red', nameKey: 'color_red', hex: '#f43f5e' },
+  { id: 'pink', nameKey: 'color_pink', hex: '#f472b6' },
+  { id: 'yellow', nameKey: 'color_yellow', hex: '#facc15' },
+  { id: 'lime', nameKey: 'color_lime', hex: '#a3e635' },
+];
+
+export interface CrosshairSettings {
+  style: CrosshairStyle;
+  dotColor: string;
+  moveSpreadScale: number;
+  grappleSpreadScale: number;
+}
+
+export const DEFAULT_CROSSHAIR_SETTINGS: CrosshairSettings = {
+  style: 'classic',
+  dotColor: '#f8fafc',
+  moveSpreadScale: 1.0,
+  grappleSpreadScale: 1.0,
+};
+
+const VALID_CROSSHAIR_STYLES = new Set<CrosshairStyle>([
+  'classic',
+  'dot',
+  'circle',
+  't-shape',
+  'x-mark',
+]);
+
+export function sanitizeCrosshairSettings(raw: unknown): CrosshairSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_CROSSHAIR_SETTINGS };
+  }
+  const obj = raw as Record<string, unknown>;
+  const style: CrosshairStyle =
+    typeof obj.style === 'string' && VALID_CROSSHAIR_STYLES.has(obj.style as CrosshairStyle)
+      ? (obj.style as CrosshairStyle)
+      : DEFAULT_CROSSHAIR_SETTINGS.style;
+  const dotColor =
+    typeof obj.dotColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj.dotColor)
+      ? obj.dotColor.toLowerCase()
+      : DEFAULT_CROSSHAIR_SETTINGS.dotColor;
+  const rawMove = Number(obj.moveSpreadScale);
+  const moveSpreadScale = Number.isFinite(rawMove)
+    ? Math.round(Math.max(0, Math.min(2, rawMove)) * 10) / 10
+    : DEFAULT_CROSSHAIR_SETTINGS.moveSpreadScale;
+  const rawGrapple = Number(obj.grappleSpreadScale);
+  const grappleSpreadScale = Number.isFinite(rawGrapple)
+    ? Math.round(Math.max(0, Math.min(2, rawGrapple)) * 10) / 10
+    : DEFAULT_CROSSHAIR_SETTINGS.grappleSpreadScale;
+  return {
+    style,
+    dotColor,
+    moveSpreadScale,
+    grappleSpreadScale,
+  };
+}
+
+export function computeCrosshairGap(
+  settings: CrosshairSettings,
+  speed: number,
+  grappleActive: boolean,
+  crouching: boolean,
+  sliding: boolean
+): number {
+  const safeSpeed = Number.isFinite(speed) ? Math.max(0, speed) : 0;
+  const postureOffset = sliding ? 3.5 : crouching ? -2.0 : 0;
+  const moveDelta = Math.max(-2.0, safeSpeed * 0.48 + postureOffset) * settings.moveSpreadScale;
+  const grappleBoost = grappleActive ? 8.5 * settings.grappleSpreadScale : 0;
+  return Math.round(Math.max(3.5, Math.min(34, 5.5 + moveDelta + grappleBoost)) * 10) / 10;
+}
+
+export type TutorialStepId =
+  | 'walk'
+  | 'jump'
+  | 'slide'
+  | 'grapple'
+  | 'scope'
+  | 'shoot'
+  | 'reload';
+
+export const TUTORIAL_STEP_ORDER: TutorialStepId[] = [
+  'walk',
+  'jump',
+  'slide',
+  'grapple',
+  'scope',
+  'shoot',
+  'reload',
+];
+
+export interface TutorialHudState {
+  active: boolean;
+  stepIndex: number;
+  totalSteps: number;
+  stepId: TutorialStepId;
+  completed: boolean;
+  walkKeys: { w: boolean; a: boolean; s: boolean; d: boolean };
+  progress: number;
+}
+
+export const DEFAULT_TUTORIAL_HUD_STATE: TutorialHudState = {
+  active: false,
+  stepIndex: 0,
+  totalSteps: TUTORIAL_STEP_ORDER.length,
+  stepId: 'walk',
+  completed: false,
+  walkKeys: { w: false, a: false, s: false, d: false },
+  progress: 0,
+};
+
+export type ArenaMapId = 'a' | 'b' | 'c';
+
+export const DEFAULT_ARENA_MAP_ID: ArenaMapId = 'a';
+
+export interface ArenaZoneInlay {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+  d: number;
+  variant: 'canopy' | 'south' | 'north';
+}
+
+export interface ArenaMapPresetInfo {
+  id: ArenaMapId;
+  letter: 'A' | 'B' | 'C';
+  nameKey: string;
+  descKey: string;
+}
+
+export const ARENA_MAP_PRESETS: ArenaMapPresetInfo[] = [
+  {
+    id: 'a',
+    letter: 'A',
+    nameKey: 'map_a_name',
+    descKey: 'map_a_desc',
+  },
+  {
+    id: 'b',
+    letter: 'B',
+    nameKey: 'map_b_name',
+    descKey: 'map_b_desc',
+  },
+  {
+    id: 'c',
+    letter: 'C',
+    nameKey: 'map_c_name',
+    descKey: 'map_c_desc',
+  },
+];
+
+export function sanitizeArenaMapId(raw: unknown): ArenaMapId {
+  if (raw === 'b' || raw === 'B') return 'b';
+  if (raw === 'c' || raw === 'C') return 'c';
+  return 'a';
+}
 
 export interface HudSnapshot {
   phase: GamePhase;
@@ -632,6 +994,7 @@ export interface HudSnapshot {
   toggleSniper: boolean;
   showHitboxes: boolean;
   aimAssist: boolean;
+  crosshairSettings: CrosshairSettings;
   mobileUiMode: MobileUiMode;
   mobileControlsActive: boolean;
   devicePlatform: PlayerPlatform;
@@ -652,7 +1015,9 @@ export interface HudSnapshot {
   takenPlayerColors: Partial<Record<PlayerColorId, string>>;
   sniperColorId: SniperColorId;
   mapColorId: MapColorId;
-  matchMode: 'singleplayer' | 'multiplayer';
+  mapId: ArenaMapId;
+  matchMode: 'singleplayer' | 'multiplayer' | 'tutorial';
+  tutorial: TutorialHudState;
   multiplayerMode: '1v1' | 'tdm' | 'ffa';
   multiplayerRole: 'duelist' | 'spectator' | null;
   localTeam: 'blue' | 'red' | null;

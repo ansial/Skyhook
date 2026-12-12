@@ -1,5 +1,5 @@
 import { computePingMs } from './types';
-import type { PlayerColorId, SniperColorId, Vec3 } from './types';
+import type { ArenaMapId, PlayerColorId, SniperColorId, Vec3 } from './types';
 import {
   round3,
   round4,
@@ -259,7 +259,8 @@ export class MultiplayerClient {
     sniperColorId?: SniperColorId,
     visibility?: RoomVisibility,
     platform: PlayerPlatform = 'desktop',
-    playerColorId?: PlayerColorId
+    playerColorId?: PlayerColorId,
+    mapId?: ArenaMapId
   ): Promise<void> {
     this.subscribedToRooms = false;
     this.preferredPlatform = platform;
@@ -271,6 +272,7 @@ export class MultiplayerClient {
       playerColorId,
       visibility,
       platform,
+      mapId,
       clientToken: this.clientToken,
     });
   }
@@ -314,6 +316,10 @@ export class MultiplayerClient {
 
   public setMode(mode: RoomMode): void {
     this.send({ type: 'set_mode', mode });
+  }
+
+  public setMap(mapId: ArenaMapId): void {
+    this.send({ type: 'set_map', mapId });
   }
 
   public setVisibility(visibility: RoomVisibility): void {

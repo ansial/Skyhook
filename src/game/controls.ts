@@ -7,7 +7,7 @@ export const DEFAULT_CONTROL_BINDINGS: ControlBindings = {
   moveRight: 'KeyD',
   jumpGrapple: 'Space',
   crouchSlide: 'ShiftLeft',
-  scope: 'Digit2',
+  scope: 'Mouse2',
   shoot: 'Mouse0',
   reload: 'KeyR',
   inspect: 'KeyT',

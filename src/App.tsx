@@ -13,6 +13,7 @@ import {
   detectMobileDevice,
 } from './game/controls';
 import { LanguageProvider } from './game/LanguageContext';
+import { getSavedLanguage, t } from './game/i18n';
 import { MultiplayerClient } from './game/multiplayerClient';
 import {
   DUEL_DURATION_SEC,
@@ -23,9 +24,12 @@ import {
   RoomVisibility,
 } from './game/multiplayerShared';
 import {
+  DEFAULT_ARENA_MAP_ID,
+  DEFAULT_CROSSHAIR_SETTINGS,
   DEFAULT_MAP_COLOR_ID,
   DEFAULT_PLAYER_COLOR_ID,
   DEFAULT_SNIPER_COLOR_ID,
+  DEFAULT_TUTORIAL_HUD_STATE,
   HudSnapshot,
   PlayerColorId,
 } from './game/types';
@@ -65,6 +69,7 @@ const INITIAL_HUD: HudSnapshot = {
   toggleSniper: false,
   showHitboxes: false,
   aimAssist: false,
+  crosshairSettings: { ...DEFAULT_CROSSHAIR_SETTINGS },
   mobileUiMode: 'auto',
   mobileControlsActive: false,
   devicePlatform:
@@ -86,7 +91,9 @@ const INITIAL_HUD: HudSnapshot = {
   takenPlayerColors: {},
   sniperColorId: DEFAULT_SNIPER_COLOR_ID,
   mapColorId: DEFAULT_MAP_COLOR_ID,
+  mapId: DEFAULT_ARENA_MAP_ID,
   matchMode: 'singleplayer',
+  tutorial: { ...DEFAULT_TUTORIAL_HUD_STATE },
   multiplayerMode: '1v1',
   multiplayerRole: null,
   localTeam: null,
@@ -364,14 +371,15 @@ export default function App() {
           hudRef.current.sniperColorId,
           visibility,
           hudRef.current.devicePlatform,
-          hudRef.current.playerColorId
+          hudRef.current.playerColorId,
+          hudRef.current.mapId
         );
       } catch (err) {
         setMpConnecting(false);
         setMpError(
           err instanceof Error
             ? err.message
-            : 'Unable to connect to multiplayer server.'
+            : t(getSavedLanguage(), 'app_server_connect_error')
         );
       }
     },
@@ -394,7 +402,9 @@ export default function App() {
     } catch (err) {
       setMpConnecting(false);
       setMpError(
-        err instanceof Error ? err.message : 'Unable to connect to multiplayer server.'
+        err instanceof Error
+          ? err.message
+          : t(getSavedLanguage(), 'app_server_connect_error')
       );
     }
   }, []);
@@ -465,7 +475,7 @@ export default function App() {
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950 p-6">
           <div className="max-w-md bg-slate-900 border border-slate-700 rounded-lg p-6 text-slate-100">
             <h1 className="font-display text-3xl font-bold mb-2">
-              Graphics Context Unavailable
+              {t(getSavedLanguage(), 'app_webgl_unavailable')}
             </h1>
             <p className="text-sm text-slate-300">{webglError}</p>
           </div>
@@ -474,11 +484,14 @@ export default function App() {
 
       {!webglError && hud.phase === 'title' && (
         <TitleScreen
+          selectedMapId={hud.mapId}
+          onSelectMap={(id) => engineRef.current?.setMapId(id)}
           onStartSingleplayer={() => engineRef.current?.startMatch()}
           onOpenMultiplayer={() => {
             setMpError(null);
             setMpModalOpen(true);
           }}
+          onOpenTutorial={() => engineRef.current?.startTutorial()}
           onOpenSettings={() => setTitleSettingsOpen(true)}
         />
       )}
@@ -503,6 +516,7 @@ export default function App() {
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
           onSetMode={(mode) => mpClientRef.current?.setMode(mode)}
+          onSetMap={(mapId) => mpClientRef.current?.setMap(mapId)}
           onSetVisibility={(vis) => mpClientRef.current?.setVisibility(vis)}
           onSwitchTeam={(team) => mpClientRef.current?.switchTeam(team)}
           onToggleReady={() => mpClientRef.current?.toggleReady()}
@@ -521,8 +535,15 @@ export default function App() {
         <GameHud
           hud={hud}
           onPause={() => engineRef.current?.pauseMatch()}
-          onRestart={() => engineRef.current?.startMatch()}
+          onRestart={() =>
+            hud.matchMode === 'tutorial'
+              ? engineRef.current?.startTutorial()
+              : engineRef.current?.startMatch()
+          }
           onToggleMute={() => engineRef.current?.toggleMute()}
+          onSkipTutorialStep={() => engineRef.current?.skipTutorialStep()}
+          onExitTutorial={() => engineRef.current?.returnToTitle()}
+          onPlaySingleplayerFromTutorial={() => engineRef.current?.startMatch()}
           onTouchMove={handleTouchMove}
           onTouchLookDelta={handleTouchLookDelta}
           onTouchFire={handleTouchFire}
@@ -553,7 +574,9 @@ export default function App() {
         const effectiveMatchMode =
           hud.matchMode === 'multiplayer' || (titleSettingsOpen && mpRoom)
             ? 'multiplayer'
-            : 'singleplayer';
+            : hud.matchMode === 'tutorial' && !titleSettingsOpen
+              ? 'tutorial'
+              : 'singleplayer';
 
         return (
         <PauseModal
@@ -586,6 +609,10 @@ export default function App() {
           onAimAssistChange={(enabled) =>
             engineRef.current?.setAimAssist(enabled)
           }
+          crosshairSettings={hud.crosshairSettings}
+          onCrosshairSettingsChange={(partial) =>
+            engineRef.current?.setCrosshairSettings(partial)
+          }
           mobileUiMode={hud.mobileUiMode}
           mobileControlsActive={hud.mobileControlsActive}
           onMobileUiModeChange={(mode) => engineRef.current?.setMobileUiMode(mode)}
@@ -610,8 +637,14 @@ export default function App() {
           onRestart={() => {
             if (titleSettingsOpen) {
               setTitleSettingsOpen(false);
+              engineRef.current?.startMatch();
+              return;
             }
-            engineRef.current?.startMatch();
+            if (hud.matchMode === 'tutorial') {
+              engineRef.current?.startTutorial();
+            } else {
+              engineRef.current?.startMatch();
+            }
           }}
           onTitle={() => {
             if (titleSettingsOpen) {

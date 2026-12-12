@@ -448,7 +448,247 @@ export function computeAimAssistStep(
   return { yawDelta: 0, pitchDelta: 0, nearTarget: false };
 }
 
-export const BOT_AIM_MAX_RANGE = 46.0;
+export const BOT_AIM_MAX_RANGE = 48.0;
+export const BOT_AREA_FOLLOW_RANGE = 44.0;
+export const BOT_MAX_CONCURRENT_ATTACKERS = 2;
+
+export const BOT_SHOT_DAMAGE: Record<'marksman' | 'rusher' | 'overwatch', number> = {
+  rusher: 20,
+  marksman: 24,
+  overwatch: 32,
+};
+
+export const BOT_FIRE_COOLDOWN_RANGE: Record<
+  'marksman' | 'rusher' | 'overwatch',
+  readonly [number, number]
+> = {
+  rusher: [2.8, 3.8],
+  marksman: [3.4, 4.6],
+  overwatch: [4.2, 5.6],
+};
+
+export const BOT_TELEGRAPH_DURATION: Record<
+  'marksman' | 'rusher' | 'overwatch',
+  number
+> = {
+  rusher: 0.72,
+  marksman: 0.84,
+  overwatch: 0.96,
+};
+
+export function isBotPositionBlocked(
+  x: number,
+  y: number,
+  z: number,
+  boxes: ArenaBox[],
+  margin = 0.75
+): boolean {
+  const minBodyY = y + 0.35;
+  const maxBodyY = y + BOT_BODY_HEIGHT;
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    if (b.id === 'floor-main' || b.id === 'underground-floor') continue;
+    if (
+      x > b.minX - margin &&
+      x < b.maxX + margin &&
+      z > b.minZ - margin &&
+      z < b.maxZ + margin &&
+      maxBodyY > b.minY + 0.05 &&
+      minBodyY < b.maxY - 0.05
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hasBotGroundSupportAt(
+  x: number,
+  z: number,
+  y: number,
+  boxes: ArenaBox[],
+  minFloorY = 0
+): boolean {
+  if (Math.abs(y - minFloorY) <= 0.12) {
+    return true;
+  }
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    if (
+      b.id === 'floor-main' ||
+      b.id === 'underground-floor' ||
+      b.id.startsWith('border-')
+    ) {
+      continue;
+    }
+    if (
+      x >= b.minX + 0.5 &&
+      x <= b.maxX - 0.5 &&
+      z >= b.minZ + 0.5 &&
+      z <= b.maxZ - 0.5 &&
+      Math.abs(b.maxY - y) <= 0.15
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getBotSupportY(
+  x: number,
+  z: number,
+  currentY: number,
+  boxes: ArenaBox[],
+  ramps: Array<{
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    lowY: number;
+    highY: number;
+    highSide: 'north' | 'south' | 'east' | 'west';
+  }>,
+  minFloorY = 0
+): number {
+  let supportY = minFloorY;
+  for (let i = 0; i < ramps.length; i++) {
+    const r = ramps[i];
+    if (x >= r.minX - 0.3 && x <= r.maxX + 0.3 && z >= r.minZ - 0.3 && z <= r.maxZ + 0.3) {
+      let t = 0;
+      if (r.highSide === 'south') {
+        t = (z - r.minZ) / Math.max(0.01, r.maxZ - r.minZ);
+      } else if (r.highSide === 'north') {
+        t = (r.maxZ - z) / Math.max(0.01, r.maxZ - r.minZ);
+      } else if (r.highSide === 'east') {
+        t = (x - r.minX) / Math.max(0.01, r.maxX - r.minX);
+      } else {
+        t = (r.maxX - x) / Math.max(0.01, r.maxX - r.minX);
+      }
+      const clampedT = Math.max(0, Math.min(1, t));
+      const rampY = r.lowY + (r.highY - r.lowY) * clampedT;
+      if (rampY <= currentY + 1.25 && rampY > supportY) {
+        supportY = rampY;
+      }
+    }
+  }
+
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    if (
+      b.id === 'floor-main' ||
+      b.id === 'underground-floor' ||
+      b.id.startsWith('border-')
+    ) {
+      continue;
+    }
+    if (x >= b.minX - 0.35 && x <= b.maxX + 0.35 && z >= b.minZ - 0.35 && z <= b.maxZ + 0.35) {
+      if (b.maxY <= currentY + 0.95 && b.maxY > supportY) {
+        supportY = b.maxY;
+      }
+    }
+  }
+  return supportY;
+}
+
+export function pickRandomBotSpawn(
+  presetSpawns: ReadonlyArray<{ x: number; y: number; z: number }>,
+  playerPos: Vec3,
+  otherBots: ReadonlyArray<{ id: string; alive: boolean; pos: Vec3 }>,
+  selfBotId: string,
+  boxes: ArenaBox[],
+  halfSize = 68,
+  rng: () => number = Math.random,
+  minFloorY = 0
+): Vec3 {
+  const candidates: Vec3[] = [];
+  const limit = Math.max(20, halfSize - 8);
+
+  // Add randomized floor / upper-deck positions across the whole arena
+  for (let i = 0; i < 28; i++) {
+    const cx = (rng() * 2 - 1) * limit;
+    const cz = (rng() * 2 - 1) * limit;
+    const candY = minFloorY < 0 && rng() < 0.45 ? 0 : minFloorY;
+    if (
+      hasBotGroundSupportAt(cx, cz, candY, boxes, minFloorY) &&
+      !isBotPositionBlocked(cx, candY, cz, boxes, 0.9)
+    ) {
+      candidates.push({ x: cx, y: candY, z: cz });
+    }
+  }
+
+  // Mix in elevated perches / preset spawns so bots also appear on roofs & catwalks
+  for (let i = 0; i < presetSpawns.length; i++) {
+    const p = presetSpawns[i];
+    if (
+      hasBotGroundSupportAt(p.x, p.z, p.y, boxes, minFloorY) &&
+      !isBotPositionBlocked(p.x, p.y, p.z, boxes, 0.65)
+    ) {
+      candidates.push({ x: p.x, y: p.y, z: p.z });
+    }
+  }
+
+  const pickFrom = (minPlayerDist: number, minBotDist: number): Vec3[] =>
+    candidates.filter((c) => {
+      const pDist = Math.hypot(c.x - playerPos.x, c.z - playerPos.z);
+      if (pDist < minPlayerDist) return false;
+      for (let i = 0; i < otherBots.length; i++) {
+        const ob = otherBots[i];
+        if (!ob.alive || ob.id === selfBotId) continue;
+        if (Math.hypot(c.x - ob.pos.x, c.z - ob.pos.z) < minBotDist) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+  let pool = pickFrom(18, 6);
+  if (pool.length === 0) pool = pickFrom(10, 4);
+  if (pool.length === 0) pool = candidates;
+  if (pool.length === 0) {
+    return { x: (rng() * 2 - 1) * 18, y: minFloorY, z: -24 };
+  }
+  const chosen = pool[Math.floor(rng() * pool.length)];
+  return { x: chosen.x, y: chosen.y, z: chosen.z };
+}
+
+export function pickRandomBotRoamTarget(
+  botPos: Vec3,
+  boxes: ArenaBox[],
+  halfSize = 68,
+  rng: () => number = Math.random,
+  minFloorY = 0
+): Vec3 {
+  const limit = Math.max(20, halfSize - 8);
+  const targetY =
+    minFloorY < 0
+      ? botPos.y < minFloorY + 4
+        ? minFloorY
+        : 0
+      : 0;
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const tx = (rng() * 2 - 1) * limit;
+    const tz = (rng() * 2 - 1) * limit;
+    if (Math.hypot(tx - botPos.x, tz - botPos.z) < 10) continue;
+    if (
+      hasBotGroundSupportAt(tx, tz, targetY, boxes, minFloorY) &&
+      !isBotPositionBlocked(tx, targetY, tz, boxes, 0.85)
+    ) {
+      return { x: tx, y: targetY, z: tz };
+    }
+  }
+  const fallback = {
+    x: botPos.x > 0 ? -24 : 24,
+    y: minFloorY,
+    z: botPos.z > 0 ? -24 : 24,
+  };
+  if (
+    hasBotGroundSupportAt(fallback.x, fallback.z, fallback.y, boxes, minFloorY) &&
+    !isBotPositionBlocked(fallback.x, fallback.y, fallback.z, boxes, 0.85)
+  ) {
+    return fallback;
+  }
+  return { x: 0, y: minFloorY, z: 0 };
+}
 
 export interface BotAimCheck {
   inRange: boolean;
